@@ -1,0 +1,385 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(ownerId) {
+      return isVerifiedUser() && request.auth.uid == ownerId;
+    }
+
+    function isStringBounded(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStringBounded(data, field, maxLen) {
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isBoundedStringArray(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || (val[0] is string && val[0].size() <= 300));
+    }
+
+    function isProjectOwner(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId)) &&
+        get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isBibleOwner(bibleId) {
+      return exists(/databases/$(database)/documents/designBibles/$(bibleId)) &&
+        get(/databases/$(database)/documents/designBibles/$(bibleId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidUserPreference(data, userId) {
+      return data.keys().hasAll(['userId', 'displayName', 'theme', 'aiEnabled', 'aiProvider', 'aiDailyTokenLimit', 'defaultViewport', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'email', 'theme', 'aiEnabled', 'aiProvider', 'aiDailyTokenLimit', 'defaultViewport', 'createdAt', 'updatedAt']) &&
+        data.userId == userId &&
+        data.userId == request.auth.uid &&
+        isStringBounded(data.displayName, 1, 120) &&
+        isOptionalStringBounded(data, 'email', 254) &&
+        data.theme in ['light', 'dark', 'system'] &&
+        data.aiEnabled is bool &&
+        data.aiProvider in ['gemini', 'none'] &&
+        data.aiDailyTokenLimit is number && data.aiDailyTokenLimit >= 0 && data.aiDailyTokenLimit <= 1000000 &&
+        data.defaultViewport in ['mobile', 'tablet', 'desktop'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'description', 'intendedDirection', 'framework', 'status', 'sourceType', 'fileCount', 'totalBytes', 'assignedBibleIds', 'openFindingsCount', 'highPriorityCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'description', 'intendedDirection', 'framework', 'status', 'sourceType', 'repoUrl', 'fileCount', 'totalBytes', 'assignedBibleIds', 'latestAuditId', 'openFindingsCount', 'highPriorityCount', 'compliancePct', 'createdAt', 'updatedAt']) &&
+        data.ownerId == request.auth.uid &&
+        isStringBounded(data.name, 1, 120) &&
+        isStringBounded(data.description, 0, 1000) &&
+        isStringBounded(data.intendedDirection, 0, 600) &&
+        data.framework in ['react', 'html-css', 'vue', 'svelte', 'nextjs', 'other'] &&
+        data.status in ['active', 'archived'] &&
+        data.sourceType in ['none', 'zip', 'github', 'sample'] &&
+        isOptionalStringBounded(data, 'repoUrl', 300) &&
+        isOptionalStringBounded(data, 'latestAuditId', 128) &&
+        data.fileCount is number && data.fileCount >= 0 && data.fileCount <= 500 &&
+        data.totalBytes is number && data.totalBytes >= 0 && data.totalBytes <= 20000000 &&
+        isBoundedStringArray(data.assignedBibleIds, 12) &&
+        data.openFindingsCount is number && data.openFindingsCount >= 0 && data.openFindingsCount <= 10000 &&
+        data.highPriorityCount is number && data.highPriorityCount >= 0 && data.highPriorityCount <= 10000 &&
+        (!('compliancePct' in data) || data.compliancePct == null || (data.compliancePct is number && data.compliancePct >= 0 && data.compliancePct <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectFile(data, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'path', 'language', 'size', 'lineCount', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'path', 'language', 'size', 'lineCount', 'content', 'createdAt']) &&
+        data.ownerId == request.auth.uid &&
+        data.projectId == projectId &&
+        isStringBounded(data.path, 1, 300) &&
+        isStringBounded(data.language, 1, 40) &&
+        data.size is number && data.size >= 0 && data.size <= 500000 &&
+        data.lineCount is number && data.lineCount >= 0 && data.lineCount <= 50000 &&
+        isStringBounded(data.content, 0, 120000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDesignBible(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'description', 'sourceType', 'sourceName', 'rawText', 'ruleCount', 'conflictCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'name', 'description', 'sourceType', 'sourceName', 'rawText', 'ruleCount', 'conflictCount', 'createdAt', 'updatedAt']) &&
+        data.ownerId == request.auth.uid &&
+        isStringBounded(data.name, 1, 120) &&
+        isStringBounded(data.description, 0, 600) &&
+        data.sourceType in ['text', 'markdown', 'json', 'file'] &&
+        isStringBounded(data.sourceName, 0, 180) &&
+        isStringBounded(data.rawText, 0, 200000) &&
+        data.ruleCount is number && data.ruleCount >= 0 && data.ruleCount <= 500 &&
+        data.conflictCount is number && data.conflictCount >= 0 && data.conflictCount <= 500 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDesignRule(data, bibleId) {
+      return data.keys().hasAll(['ownerId', 'bibleId', 'ruleKey', 'category', 'title', 'description', 'originalWording', 'sourceReference', 'classification', 'severity', 'checkType', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'bibleId', 'ruleKey', 'category', 'title', 'description', 'originalWording', 'sourceReference', 'classification', 'severity', 'checkType', 'automatedCheckId', 'conflictNote', 'duplicateOfId', 'status', 'createdAt', 'updatedAt']) &&
+        data.ownerId == request.auth.uid &&
+        data.bibleId == bibleId &&
+        isStringBounded(data.ruleKey, 1, 80) &&
+        isStringBounded(data.category, 1, 60) &&
+        isStringBounded(data.title, 1, 180) &&
+        isStringBounded(data.description, 0, 1000) &&
+        isStringBounded(data.originalWording, 0, 1500) &&
+        isStringBounded(data.sourceReference, 0, 200) &&
+        data.classification in ['REQUIRED', 'DEFAULT', 'OPTIONAL'] &&
+        data.severity in ['critical', 'high', 'medium', 'low'] &&
+        data.checkType in ['deterministic', 'visual', 'subjective'] &&
+        isOptionalStringBounded(data, 'automatedCheckId', 80) &&
+        isOptionalStringBounded(data, 'conflictNote', 400) &&
+        isOptionalStringBounded(data, 'duplicateOfId', 128) &&
+        data.status in ['active', 'disabled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAudit(data, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'label', 'mode', 'status', 'sourceFileCount', 'assignedBibleIds', 'totalFindings', 'passedCount', 'failedCount', 'needsReviewCount', 'notApplicableCount', 'unableToVerifyCount', 'overriddenCount', 'criticalCount', 'highCount', 'mediumCount', 'lowCount', 'scoreFormula', 'visualVerificationStatus', 'aiTokensUsed', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'label', 'mode', 'status', 'sourceFileCount', 'assignedBibleIds', 'totalFindings', 'passedCount', 'failedCount', 'needsReviewCount', 'notApplicableCount', 'unableToVerifyCount', 'overriddenCount', 'criticalCount', 'highCount', 'mediumCount', 'lowCount', 'compliancePct', 'scoreFormula', 'visualVerificationStatus', 'aiTokensUsed', 'comparedToAuditId', 'createdAt']) &&
+        data.ownerId == request.auth.uid &&
+        data.projectId == projectId &&
+        isStringBounded(data.label, 1, 120) &&
+        data.mode in ['deterministic', 'hybrid'] &&
+        data.status in ['completed', 'partial'] &&
+        data.sourceFileCount is number && data.sourceFileCount >= 0 && data.sourceFileCount <= 500 &&
+        isBoundedStringArray(data.assignedBibleIds, 12) &&
+        data.totalFindings is number && data.totalFindings >= 0 && data.totalFindings <= 5000 &&
+        data.passedCount is number && data.passedCount >= 0 && data.passedCount <= 5000 &&
+        data.failedCount is number && data.failedCount >= 0 && data.failedCount <= 5000 &&
+        data.needsReviewCount is number && data.needsReviewCount >= 0 && data.needsReviewCount <= 5000 &&
+        data.notApplicableCount is number && data.notApplicableCount >= 0 && data.notApplicableCount <= 5000 &&
+        data.unableToVerifyCount is number && data.unableToVerifyCount >= 0 && data.unableToVerifyCount <= 5000 &&
+        data.overriddenCount is number && data.overriddenCount >= 0 && data.overriddenCount <= 5000 &&
+        data.criticalCount is number && data.criticalCount >= 0 && data.criticalCount <= 5000 &&
+        data.highCount is number && data.highCount >= 0 && data.highCount <= 5000 &&
+        data.mediumCount is number && data.mediumCount >= 0 && data.mediumCount <= 5000 &&
+        data.lowCount is number && data.lowCount >= 0 && data.lowCount <= 5000 &&
+        (!('compliancePct' in data) || data.compliancePct == null || (data.compliancePct is number && data.compliancePct >= 0 && data.compliancePct <= 100)) &&
+        isStringBounded(data.scoreFormula, 1, 400) &&
+        isStringBounded(data.visualVerificationStatus, 1, 160) &&
+        data.aiTokensUsed is number && data.aiTokensUsed >= 0 && data.aiTokensUsed <= 5000000 &&
+        isOptionalStringBounded(data, 'comparedToAuditId', 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFinding(data, projectId, auditId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'auditId', 'findingCode', 'category', 'ruleTitle', 'severity', 'classification', 'checkSource', 'description', 'evidenceFile', 'evidenceLine', 'evidenceExcerpt', 'affectedComponent', 'expectedResult', 'observedResult', 'recommendedCorrection', 'verificationStatus', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'auditId', 'findingCode', 'category', 'ruleId', 'ruleTitle', 'severity', 'confidence', 'classification', 'checkSource', 'description', 'evidenceFile', 'evidenceLine', 'evidenceExcerpt', 'affectedComponent', 'expectedResult', 'observedResult', 'recommendedCorrection', 'mustNotBreak', 'verificationStatus', 'overrideReason', 'createdAt', 'updatedAt']) &&
+        data.ownerId == request.auth.uid &&
+        data.projectId == projectId &&
+        data.auditId == auditId &&
+        isStringBounded(data.findingCode, 1, 40) &&
+        isStringBounded(data.category, 1, 80) &&
+        isOptionalStringBounded(data, 'ruleId', 128) &&
+        isStringBounded(data.ruleTitle, 1, 200) &&
+        data.severity in ['critical', 'high', 'medium', 'low'] &&
+        (!('confidence' in data) || data.confidence in ['confirmed', 'needs review']) &&
+        data.classification in ['REQUIRED', 'DEFAULT', 'OPTIONAL'] &&
+        data.checkSource in ['deterministic', 'axe-core', 'visual', 'ai'] &&
+        isStringBounded(data.description, 1, 1200) &&
+        isStringBounded(data.evidenceFile, 0, 300) &&
+        data.evidenceLine is number && data.evidenceLine >= 0 && data.evidenceLine <= 100000 &&
+        isStringBounded(data.evidenceExcerpt, 0, 1200) &&
+        isStringBounded(data.affectedComponent, 0, 160) &&
+        isStringBounded(data.expectedResult, 0, 600) &&
+        isStringBounded(data.observedResult, 0, 600) &&
+        isStringBounded(data.recommendedCorrection, 0, 1000) &&
+        isOptionalStringBounded(data, 'mustNotBreak', 600) &&
+        data.verificationStatus in ['Passed', 'Failed', 'Needs review', 'Not applicable', 'Unable to verify', 'Intentionally overridden'] &&
+        isOptionalStringBounded(data, 'overrideReason', 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidImprovement(data, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'findingIds', 'title', 'kind', 'content', 'approvalStatus', 'provider', 'tokensUsed', 'cached', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'auditId', 'findingIds', 'title', 'kind', 'content', 'advantages', 'disadvantages', 'targetFile', 'approvalStatus', 'provider', 'tokensUsed', 'cached', 'createdAt', 'updatedAt']) &&
+        data.ownerId == request.auth.uid &&
+        data.projectId == projectId &&
+        isOptionalStringBounded(data, 'auditId', 128) &&
+        isBoundedStringArray(data.findingIds, 25) &&
+        isStringBounded(data.title, 1, 180) &&
+        data.kind in ['instruction', 'alternative', 'patch'] &&
+        isStringBounded(data.content, 1, 12000) &&
+        isOptionalStringBounded(data, 'advantages', 2000) &&
+        isOptionalStringBounded(data, 'disadvantages', 2000) &&
+        isOptionalStringBounded(data, 'targetFile', 300) &&
+        data.approvalStatus in ['draft', 'approved', 'rejected', 'applied'] &&
+        isStringBounded(data.provider, 1, 60) &&
+        data.tokensUsed is number && data.tokensUsed >= 0 && data.tokensUsed <= 1000000 &&
+        data.cached is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAiUsageLog(data) {
+      return data.keys().hasAll(['ownerId', 'operation', 'provider', 'model', 'cached', 'inputTokens', 'outputTokens', 'totalTokens', 'estimatedCostUsd', 'contextFiles', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'projectId', 'operation', 'provider', 'model', 'cached', 'inputTokens', 'outputTokens', 'totalTokens', 'estimatedCostUsd', 'contextFiles', 'createdAt']) &&
+        data.ownerId == request.auth.uid &&
+        isOptionalStringBounded(data, 'projectId', 128) &&
+        isStringBounded(data.operation, 1, 80) &&
+        isStringBounded(data.provider, 1, 40) &&
+        isStringBounded(data.model, 1, 80) &&
+        data.cached is bool &&
+        data.inputTokens is number && data.inputTokens >= 0 && data.inputTokens <= 500000 &&
+        data.outputTokens is number && data.outputTokens >= 0 && data.outputTokens <= 500000 &&
+        data.totalTokens is number && data.totalTokens >= 0 && data.totalTokens <= 1000000 &&
+        data.estimatedCostUsd is number && data.estimatedCostUsd >= 0 && data.estimatedCostUsd <= 100 &&
+        isBoundedStringArray(data.contextFiles, 20) &&
+        data.createdAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPreference(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserPreference(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'theme', 'aiEnabled', 'aiProvider', 'aiDailyTokenLimit', 'defaultViewport', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isOwner(existing().ownerId);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(projectId) && isVerifiedUser() &&
+        isValidProject(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId) && isOwner(existing().ownerId) &&
+        isValidProject(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'intendedDirection', 'framework', 'status', 'assignedBibleIds', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sourceType', 'repoUrl', 'fileCount', 'totalBytes', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['latestAuditId', 'openFindingsCount', 'highPriorityCount', 'compliancePct', 'updatedAt'])
+        );
+      allow delete: if isValidId(projectId) && isOwner(existing().ownerId);
+
+      match /files/{fileId} {
+        allow get: if isValidId(projectId) && isValidId(fileId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+        allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(projectId) && isValidId(fileId) && isVerifiedUser() &&
+          isValidProjectFile(incoming(), projectId) &&
+          incoming().createdAt == request.time &&
+          isProjectOwner(projectId);
+        allow update: if isValidId(projectId) && isValidId(fileId) && isOwner(existing().ownerId) &&
+          isValidProjectFile(incoming(), projectId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'size', 'lineCount', 'language']) &&
+          isProjectOwner(projectId);
+        allow delete: if isValidId(projectId) && isValidId(fileId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+      }
+
+      match /audits/{auditId} {
+        allow get: if isValidId(projectId) && isValidId(auditId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+        allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(projectId) && isValidId(auditId) && isVerifiedUser() &&
+          isValidAudit(incoming(), projectId) &&
+          incoming().createdAt == request.time &&
+          isProjectOwner(projectId);
+        allow update: if false;
+        allow delete: if isValidId(projectId) && isValidId(auditId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+
+        match /findings/{findingId} {
+          allow get: if isValidId(projectId) && isValidId(auditId) && isValidId(findingId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+          allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(projectId) && isValidId(auditId) && isValidId(findingId) && isVerifiedUser() &&
+            isValidFinding(incoming(), projectId, auditId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            isProjectOwner(projectId);
+          allow update: if isValidId(projectId) && isValidId(auditId) && isValidId(findingId) && isOwner(existing().ownerId) &&
+            isValidFinding(incoming(), projectId, auditId) &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().projectId == existing().projectId &&
+            incoming().auditId == existing().auditId &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().updatedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'overrideReason', 'updatedAt']) &&
+            isProjectOwner(projectId);
+          allow delete: if isValidId(projectId) && isValidId(auditId) && isValidId(findingId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+        }
+      }
+
+      match /improvements/{improvementId} {
+        allow get: if isValidId(projectId) && isValidId(improvementId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+        allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(projectId) && isValidId(improvementId) && isVerifiedUser() &&
+          isValidImprovement(incoming(), projectId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isProjectOwner(projectId);
+        allow update: if isValidId(projectId) && isValidId(improvementId) && isOwner(existing().ownerId) &&
+          isValidImprovement(incoming(), projectId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().projectId == existing().projectId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'title', 'content', 'advantages', 'disadvantages', 'updatedAt']) &&
+          isProjectOwner(projectId);
+        allow delete: if isValidId(projectId) && isValidId(improvementId) && isOwner(existing().ownerId) && isProjectOwner(projectId);
+      }
+    }
+
+    match /designBibles/{bibleId} {
+      allow get: if isValidId(bibleId) && isOwner(existing().ownerId);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(bibleId) && isVerifiedUser() &&
+        isValidDesignBible(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(bibleId) && isOwner(existing().ownerId) &&
+        isValidDesignBible(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'rawText', 'ruleCount', 'conflictCount', 'updatedAt']);
+      allow delete: if isValidId(bibleId) && isOwner(existing().ownerId);
+
+      match /rules/{ruleId} {
+        allow get: if isValidId(bibleId) && isValidId(ruleId) && isOwner(existing().ownerId) && isBibleOwner(bibleId);
+        allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(bibleId) && isValidId(ruleId) && isVerifiedUser() &&
+          isValidDesignRule(incoming(), bibleId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isBibleOwner(bibleId);
+        allow update: if isValidId(bibleId) && isValidId(ruleId) && isOwner(existing().ownerId) &&
+          isValidDesignRule(incoming(), bibleId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().bibleId == existing().bibleId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['category', 'title', 'description', 'originalWording', 'sourceReference', 'classification', 'severity', 'checkType', 'automatedCheckId', 'conflictNote', 'duplicateOfId', 'status', 'updatedAt']) &&
+          isBibleOwner(bibleId);
+        allow delete: if isValidId(bibleId) && isValidId(ruleId) && isOwner(existing().ownerId) && isBibleOwner(bibleId);
+      }
+    }
+
+    match /aiUsageLogs/{logId} {
+      allow get: if isValidId(logId) && isOwner(existing().ownerId);
+      allow list: if isVerifiedUser() && existing().ownerId == request.auth.uid;
+      allow create: if isValidId(logId) && isVerifiedUser() &&
+        isValidAiUsageLog(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

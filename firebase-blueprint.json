@@ -1,0 +1,250 @@
+{
+  "entities": {
+    "UserPreference": {
+      "title": "UserPreference",
+      "description": "User workspace profile and theme/AI budget preferences isolated to the owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "theme": { "type": "string", "enum": ["light", "dark", "system"] },
+        "aiEnabled": { "type": "boolean" },
+        "aiProvider": { "type": "string", "enum": ["gemini", "none"] },
+        "aiDailyTokenLimit": { "type": "number" },
+        "defaultViewport": { "type": "string", "enum": ["mobile", "tablet", "desktop"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "theme", "aiEnabled", "aiProvider", "aiDailyTokenLimit", "defaultViewport", "createdAt", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "An audited software application workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "intendedDirection": { "type": "string", "maxLength": 600 },
+        "framework": { "type": "string", "enum": ["react", "html-css", "vue", "svelte", "nextjs", "other"] },
+        "status": { "type": "string", "enum": ["active", "archived"] },
+        "sourceType": { "type": "string", "enum": ["none", "zip", "github", "sample"] },
+        "repoUrl": { "type": "string", "maxLength": 300 },
+        "fileCount": { "type": "number" },
+        "totalBytes": { "type": "number" },
+        "assignedBibleIds": { "type": "array" },
+        "latestAuditId": { "type": "string", "maxLength": 128 },
+        "openFindingsCount": { "type": "number" },
+        "highPriorityCount": { "type": "number" },
+        "compliancePct": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "intendedDirection", "framework", "status", "sourceType", "fileCount", "totalBytes", "assignedBibleIds", "openFindingsCount", "highPriorityCount", "createdAt", "updatedAt"]
+    },
+    "ProjectFile": {
+      "title": "ProjectFile",
+      "description": "Static source file text ingested from a ZIP upload or GitHub import.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "language": { "type": "string", "maxLength": 40 },
+        "size": { "type": "number" },
+        "lineCount": { "type": "number" },
+        "content": { "type": "string", "maxLength": 120000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "path", "language", "size", "lineCount", "content", "createdAt"]
+    },
+    "DesignBible": {
+      "title": "DesignBible",
+      "description": "Imported collection of design standards and guidelines.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 600 },
+        "sourceType": { "type": "string", "enum": ["text", "markdown", "json", "file"] },
+        "sourceName": { "type": "string", "maxLength": 180 },
+        "rawText": { "type": "string", "maxLength": 200000 },
+        "ruleCount": { "type": "number" },
+        "conflictCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "description", "sourceType", "sourceName", "rawText", "ruleCount", "conflictCount", "createdAt", "updatedAt"]
+    },
+    "DesignRule": {
+      "title": "DesignRule",
+      "description": "Individual extracted design principle with classification and original wording.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "bibleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ruleKey": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "originalWording": { "type": "string", "maxLength": 1500 },
+        "sourceReference": { "type": "string", "maxLength": 200 },
+        "classification": { "type": "string", "enum": ["REQUIRED", "DEFAULT", "OPTIONAL"] },
+        "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+        "checkType": { "type": "string", "enum": ["deterministic", "visual", "subjective"] },
+        "automatedCheckId": { "type": "string", "maxLength": 80 },
+        "conflictNote": { "type": "string", "maxLength": 400 },
+        "duplicateOfId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "disabled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "bibleId", "ruleKey", "category", "title", "description", "originalWording", "sourceReference", "classification", "severity", "checkType", "status", "createdAt", "updatedAt"]
+    },
+    "Audit": {
+      "title": "Audit",
+      "description": "Recorded audit execution snapshot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "mode": { "type": "string", "enum": ["deterministic", "hybrid"] },
+        "status": { "type": "string", "enum": ["completed", "partial"] },
+        "sourceFileCount": { "type": "number" },
+        "assignedBibleIds": { "type": "array" },
+        "totalFindings": { "type": "number" },
+        "passedCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "needsReviewCount": { "type": "number" },
+        "notApplicableCount": { "type": "number" },
+        "unableToVerifyCount": { "type": "number" },
+        "overriddenCount": { "type": "number" },
+        "criticalCount": { "type": "number" },
+        "highCount": { "type": "number" },
+        "mediumCount": { "type": "number" },
+        "lowCount": { "type": "number" },
+        "compliancePct": { "type": "number" },
+        "scoreFormula": { "type": "string", "maxLength": 400 },
+        "visualVerificationStatus": { "type": "string", "maxLength": 160 },
+        "aiTokensUsed": { "type": "number" },
+        "comparedToAuditId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "label", "mode", "status", "sourceFileCount", "assignedBibleIds", "totalFindings", "passedCount", "failedCount", "needsReviewCount", "notApplicableCount", "unableToVerifyCount", "overriddenCount", "criticalCount", "highCount", "mediumCount", "lowCount", "scoreFormula", "visualVerificationStatus", "aiTokensUsed", "createdAt"]
+    },
+    "Finding": {
+      "title": "Finding",
+      "description": "Individual audit finding with evidence and verification status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "findingCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "category": { "type": "string", "maxLength": 80 },
+        "ruleId": { "type": "string", "maxLength": 128 },
+        "ruleTitle": { "type": "string", "maxLength": 200 },
+        "severity": { "type": "string", "enum": ["critical", "high", "medium", "low"] },
+        "classification": { "type": "string", "enum": ["REQUIRED", "DEFAULT", "OPTIONAL"] },
+        "checkSource": { "type": "string", "enum": ["deterministic", "axe-core", "visual", "ai"] },
+        "description": { "type": "string", "maxLength": 1200 },
+        "evidenceFile": { "type": "string", "maxLength": 300 },
+        "evidenceLine": { "type": "number" },
+        "evidenceExcerpt": { "type": "string", "maxLength": 1200 },
+        "affectedComponent": { "type": "string", "maxLength": 160 },
+        "expectedResult": { "type": "string", "maxLength": 600 },
+        "observedResult": { "type": "string", "maxLength": 600 },
+        "recommendedCorrection": { "type": "string", "maxLength": 1000 },
+        "verificationStatus": { "type": "string", "enum": ["Passed", "Failed", "Needs review", "Not applicable", "Unable to verify", "Intentionally overridden"] },
+        "overrideReason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "auditId", "findingCode", "category", "ruleTitle", "severity", "classification", "checkSource", "description", "evidenceFile", "evidenceLine", "evidenceExcerpt", "affectedComponent", "expectedResult", "observedResult", "recommendedCorrection", "verificationStatus", "createdAt", "updatedAt"]
+    },
+    "Improvement": {
+      "title": "Improvement",
+      "description": "Improvement instructions, design alternatives, or patch proposals.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "auditId": { "type": "string", "maxLength": 128 },
+        "findingIds": { "type": "array" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "kind": { "type": "string", "enum": ["instruction", "alternative", "patch"] },
+        "content": { "type": "string", "maxLength": 12000 },
+        "advantages": { "type": "string", "maxLength": 2000 },
+        "disadvantages": { "type": "string", "maxLength": 2000 },
+        "targetFile": { "type": "string", "maxLength": 300 },
+        "approvalStatus": { "type": "string", "enum": ["draft", "approved", "rejected", "applied"] },
+        "provider": { "type": "string", "maxLength": 60 },
+        "tokensUsed": { "type": "number" },
+        "cached": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "findingIds", "title", "kind", "content", "approvalStatus", "provider", "tokensUsed", "cached", "createdAt", "updatedAt"]
+    },
+    "AiUsageLog": {
+      "title": "AiUsageLog",
+      "description": "Recorded on-demand AI API call and token accounting entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "operation": { "type": "string", "maxLength": 80 },
+        "provider": { "type": "string", "maxLength": 40 },
+        "model": { "type": "string", "maxLength": 80 },
+        "cached": { "type": "boolean" },
+        "inputTokens": { "type": "number" },
+        "outputTokens": { "type": "number" },
+        "totalTokens": { "type": "number" },
+        "estimatedCostUsd": { "type": "number" },
+        "contextFiles": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "operation", "provider", "model", "cached", "inputTokens", "outputTokens", "totalTokens", "estimatedCostUsd", "contextFiles", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPreference" },
+      "description": "Owner-isolated user preferences and AI budget settings."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Projects owned by the authenticated user."
+    },
+    "/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/ProjectFile" },
+      "description": "Ingested static source files for a project."
+    },
+    "/designBibles/{bibleId}": {
+      "schema": { "$ref": "#/entities/DesignBible" },
+      "description": "Design Bibles owned by the authenticated user."
+    },
+    "/designBibles/{bibleId}/rules/{ruleId}": {
+      "schema": { "$ref": "#/entities/DesignRule" },
+      "description": "Structured extracted rules inside a Design Bible."
+    },
+    "/projects/{projectId}/audits/{auditId}": {
+      "schema": { "$ref": "#/entities/Audit" },
+      "description": "Historical audit runs for a project."
+    },
+    "/projects/{projectId}/audits/{auditId}/findings/{findingId}": {
+      "schema": { "$ref": "#/entities/Finding" },
+      "description": "Individual findings produced by an audit run."
+    },
+    "/projects/{projectId}/improvements/{improvementId}": {
+      "schema": { "$ref": "#/entities/Improvement" },
+      "description": "Improvement instructions, design alternatives, and patch proposals."
+    },
+    "/aiUsageLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AiUsageLog" },
+      "description": "AI token usage and cache history owned by the user."
+    }
+  }
+}
