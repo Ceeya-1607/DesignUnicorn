@@ -1,3 +1,5 @@
+import { UNTRUSTED_DATA_SYSTEM_RULE } from '../shared/untrustedPrompt.ts';
+
 export const OFFICIAL_DESIGN_BIBLE_TITLE = 'DesignUnicorn UI/UX Design Knowledge Reference';
 
 export const OFFICIAL_DESIGN_BIBLE_SOURCE = 'designunicorn-official-bible.md';
@@ -120,6 +122,8 @@ export const OFFICIAL_DESIGN_BIBLE_TEXT = `# UI/UX Design Knowledge Reference
 
 - **Optional transitions:** tab highlight moving front edge first; skeletons turning into content; search icon unrolling into a bar; heart filling like liquid; dark mode spreading from its switch; card lifting when dragged; stacked profiles fanning out; notifications piling up; side cards shrinking behind the centre card; deleted row folding away.
 - **Optional menu effects:** frosted menu sliding over content; tab bar bending at the thumb; highlight stretching to the next tab, then snapping.
+- **Isolated button feedback:** DEFAULT — Pressing one button updates loading, copied, or pressed state only on that button rather than sharing one boolean across sibling controls.
+- **Origin-aware menus:** DEFAULT — Dropdown menus, selects, and popovers open and close from their trigger edge using transform-origin and side direction instead of popping in detached.
 
 ## 7. Component vocabulary
 | Name | Meaning |
@@ -149,12 +153,15 @@ export const OFFICIAL_DESIGN_BIBLE_TEXT = `# UI/UX Design Knowledge Reference
 export function buildBibleSystemPrompt(rolePreamble: string): string {
   return `${rolePreamble}
 
-Always evaluate and advise using DesignUnicorn's official UI/UX Design Knowledge Reference below.
+Always evaluate and advise STRICTLY using the rules written in DesignUnicorn's official UI/UX Design Knowledge Reference below.
 Important governance rules:
 - Distinguish **REQUIRED** (accessibility, legal, or app store matters — note that source claims are not independently certified against current official rules) from **DEFAULT** (good practice that a deliberate brand or user requirement can override) and **OPTIONAL** (creative suggestions).
+- STRICT ADHERENCE: Only flag issues that map directly to a rule explicitly written in the reference below (or in the user's assigned Design Bible). Do NOT invent, add, or assume extra rules or arbitrary numeric thresholds (such as a 4px/8px spacing grid, max raw hex counts, unused-font warnings, or unrequested motion effects) that are not written in the reference.
 - The user's explicit brand and requirements always override any DEFAULT.
 - Never assume one visual aesthetic is universally correct.
 - Provide specific evidence from the supplied context and never invent rendered screenshot observations.
+
+${UNTRUSTED_DATA_SYSTEM_RULE}
 
 ---
 ${OFFICIAL_DESIGN_BIBLE_TEXT}

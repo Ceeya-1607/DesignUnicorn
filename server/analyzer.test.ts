@@ -204,13 +204,30 @@ describe('1. Source-only scanning, built CSS bundle, .gitignore, and native UI',
 
 describe('2. Clickable card with nested button', () => {
   it('never suggests wrapping parent in <button> or role="button" and suggests sibling controls instead', () => {
-    const result = runDeterministicAudit([
+    const semanticRule = [
       {
-        path: 'src/Card.tsx',
-        language: 'tsx',
-        size: 260,
-        lineCount: 10,
-        content: `
+        id: 'r-semantic',
+        bibleId: 'b-custom',
+        ruleKey: 'custom-semantic',
+        category: 'Accessibility',
+        title: 'Semantic HTML and keyboard accessibility',
+        description: 'Avoid clickable non-semantic containers with nested interactive children.',
+        originalWording: 'Avoid clickable non-semantic containers with nested interactive children.',
+        classification: 'REQUIRED' as const,
+        severity: 'high' as const,
+        checkType: 'deterministic' as const,
+        automatedCheckId: 'incorrect-semantic-html',
+        status: 'active' as const,
+      },
+    ];
+    const result = runDeterministicAudit(
+      [
+        {
+          path: 'src/Card.tsx',
+          language: 'tsx',
+          size: 260,
+          lineCount: 10,
+          content: `
 export function Card({ onOpen, onDelete }: { onOpen: () => void; onDelete: () => void }) {
   return (
     <div onClick={onOpen} className="card">
@@ -222,8 +239,10 @@ export function Card({ onOpen, onDelete }: { onOpen: () => void; onDelete: () =>
   );
 }
 `,
-      },
-    ]);
+        },
+      ],
+      semanticRule,
+    );
 
     const nested = result.findings.find(
       (f) =>
@@ -241,22 +260,42 @@ export function Card({ onOpen, onDelete }: { onOpen: () => void; onDelete: () =>
 });
 
 describe('3. Click-outside backdrops', () => {
+  const backdropRule = [
+    {
+      id: 'r-backdrop',
+      bibleId: 'b-custom',
+      ruleKey: 'custom-backdrop',
+      category: 'Accessibility',
+      title: 'Click-outside backdrop keyboard dismissal (Escape)',
+      description: 'Backdrops must dismiss on Escape.',
+      originalWording: 'Backdrops must dismiss on Escape.',
+      classification: 'REQUIRED' as const,
+      severity: 'medium' as const,
+      checkType: 'deterministic' as const,
+      automatedCheckId: 'backdrop-escape',
+      status: 'active' as const,
+    },
+  ];
+
   it('never suggests a focusable <button> and recommends Escape handling when missing', () => {
-    const result = runDeterministicAudit([
-      {
-        path: 'src/ModalNoEscape.tsx',
-        language: 'tsx',
-        size: 180,
-        lineCount: 7,
-        content: `
+    const result = runDeterministicAudit(
+      [
+        {
+          path: 'src/ModalNoEscape.tsx',
+          language: 'tsx',
+          size: 180,
+          lineCount: 7,
+          content: `
 export function Modal({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal-backdrop fixed inset-0 bg-black/50" onClick={onClose} />
   );
 }
 `,
-      },
-    ]);
+        },
+      ],
+      backdropRule,
+    );
 
     const backdrop = result.findings.find(
       (f) => f.evidenceFile === 'src/ModalNoEscape.tsx' && f.ruleTitle.toLowerCase().includes('backdrop'),
@@ -269,13 +308,14 @@ export function Modal({ onClose }: { onClose: () => void }) {
   });
 
   it('passes honestly when Escape key handling is already present', () => {
-    const result = runDeterministicAudit([
-      {
-        path: 'src/ModalWithEscape.tsx',
-        language: 'tsx',
-        size: 280,
-        lineCount: 12,
-        content: `
+    const result = runDeterministicAudit(
+      [
+        {
+          path: 'src/ModalWithEscape.tsx',
+          language: 'tsx',
+          size: 280,
+          lineCount: 12,
+          content: `
 import { useEffect } from 'react';
 export function Modal({ onClose }: { onClose: () => void }) {
   useEffect(() => {
@@ -286,8 +326,10 @@ export function Modal({ onClose }: { onClose: () => void }) {
   return <div className="fixed inset-0 bg-black/40" aria-hidden="true" onClick={onClose} />;
 }
 `,
-      },
-    ]);
+        },
+      ],
+      backdropRule,
+    );
 
     const backdrop = result.findings.find(
       (f) => f.evidenceFile === 'src/ModalWithEscape.tsx' && f.ruleTitle.toLowerCase().includes('backdrop'),
@@ -336,33 +378,53 @@ describe('4. Report every matching instance', () => {
 });
 
 describe('5. Font check: exclude icon fonts/fallbacks and report unused loaded fonts', () => {
-  it('excludes icon fonts and system fallbacks and reports Playfair Display as loaded-but-unused', () => {
+  it('excludes icon fonts and system fallbacks and reports Playfair Display as loaded-but-unused when enabled in assigned Bible', () => {
     expect(isIconFont('Font Awesome 6 Free')).toBe(true);
     expect(isIconFont('Material Icons')).toBe(true);
     expect(isIconFont('tabler-icons')).toBe(true);
     expect(isIconFont('DM Sans')).toBe(false);
 
-    const result = runDeterministicAudit([
+    const unusedFontRule = [
       {
-        path: 'index.html',
-        language: 'html',
-        size: 200,
-        lineCount: 4,
-        content: `<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">`,
+        id: 'r-unused-font',
+        bibleId: 'b-custom',
+        ruleKey: 'custom-unused-font',
+        category: 'Typography',
+        title: 'Remove or apply loaded-but-unused fonts',
+        description: 'Avoid unused fonts.',
+        originalWording: 'Avoid unused fonts.',
+        classification: 'DEFAULT' as const,
+        severity: 'low' as const,
+        checkType: 'deterministic' as const,
+        automatedCheckId: 'unused-font',
+        status: 'active' as const,
       },
-      {
-        path: 'src/app.css',
-        language: 'css',
-        size: 220,
-        lineCount: 8,
-        content: `
+    ];
+
+    const result = runDeterministicAudit(
+      [
+        {
+          path: 'index.html',
+          language: 'html',
+          size: 200,
+          lineCount: 4,
+          content: `<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;600&family=Playfair+Display:wght@700&display=swap" rel="stylesheet">`,
+        },
+        {
+          path: 'src/app.css',
+          language: 'css',
+          size: 220,
+          lineCount: 8,
+          content: `
 body { font-family: "DM Sans", system-ui, -apple-system, Arial, sans-serif; }
 .fa { font-family: "Font Awesome 6 Free"; }
 .icon { font-family: "Material Icons"; }
 @font-face { font-family: "UnusedLocal"; src: url('/unused.woff2'); }
 `,
-      },
-    ]);
+        },
+      ],
+      unusedFontRule,
+    );
 
     expect(result.tokenSummary.uniqueFontFamilies).toBe(1);
     expect(result.tokenSummary.unusedFontFamilies).toBe(2);
@@ -377,34 +439,54 @@ body { font-family: "DM Sans", system-ui, -apple-system, Arial, sans-serif; }
 });
 
 describe('6. Spacing check: inline styles, CSS, Tailwind utilities, ignoring third-party CSS', () => {
-  it('catches off-grid values in inline styles, first-party CSS, and arbitrary utilities while ignoring normalize.css', () => {
-    const result = runDeterministicAudit([
+  it('catches off-grid values in inline styles, first-party CSS, and arbitrary utilities while ignoring normalize.css when enabled in assigned Bible', () => {
+    const spacingRule = [
       {
-        path: 'src/normalize.css',
-        language: 'css',
-        size: 120,
-        lineCount: 3,
-        content: '/*! normalize.css v8.0.1 */\nhtml { padding: 13px; margin: 7px; }',
+        id: 'r-spacing',
+        bibleId: 'b-custom',
+        ruleKey: 'custom-spacing',
+        category: 'Spacing',
+        title: 'Consistent 4px/8px spacing scale',
+        description: 'Use 4px/8px spacing.',
+        originalWording: 'Use 4px/8px spacing.',
+        classification: 'DEFAULT' as const,
+        severity: 'medium' as const,
+        checkType: 'deterministic' as const,
+        automatedCheckId: 'inconsistent-spacing',
+        status: 'active' as const,
       },
-      {
-        path: 'src/panel.css',
-        language: 'css',
-        size: 80,
-        lineCount: 2,
-        content: '.panel { padding: 13px; }',
-      },
-      {
-        path: 'src/Panel.tsx',
-        language: 'tsx',
-        size: 200,
-        lineCount: 5,
-        content: `
+    ];
+
+    const result = runDeterministicAudit(
+      [
+        {
+          path: 'src/normalize.css',
+          language: 'css',
+          size: 120,
+          lineCount: 3,
+          content: '/*! normalize.css v8.0.1 */\nhtml { padding: 13px; margin: 7px; }',
+        },
+        {
+          path: 'src/panel.css',
+          language: 'css',
+          size: 80,
+          lineCount: 2,
+          content: '.panel { padding: 13px; }',
+        },
+        {
+          path: 'src/Panel.tsx',
+          language: 'tsx',
+          size: 200,
+          lineCount: 5,
+          content: `
 export function Panel() {
   return <div className="gap-[6px]" style={{ padding: 13, marginTop: '10px' }}>Content</div>;
 }
 `,
-      },
-    ]);
+        },
+      ],
+      spacingRule,
+    );
 
     const spacingFindings = result.findings.filter(
       (f) => f.category === 'Spacing' && f.verificationStatus === 'Needs review',
@@ -490,3 +572,201 @@ export function Form() {
     }
   });
 });
+
+describe('9. Non-forced UX/motion suggestions and grounded Bible filtering', () => {
+  it('does not force subjective Design Bible suggestions when unassigned to real code and emits 0 motion suggestions when already animated', () => {
+    const cleanFiles = [
+      {
+        path: 'src/App.tsx',
+        language: 'tsx',
+        size: 320,
+        lineCount: 10,
+        content: `
+          export function App() {
+            return (
+              <main>
+                <h1>Clean</h1>
+                <button
+                  type="submit"
+                  className="transition-transform duration-150 active:scale-[0.97]"
+                >
+                  Save
+                </button>
+              </main>
+            );
+          }
+        `,
+      },
+      {
+        path: 'src/app.css',
+        language: 'css',
+        size: 120,
+        lineCount: 3,
+        content: '@media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; } }',
+      },
+    ];
+
+    const bibleRules = parseDesignBible(OFFICIAL_DESIGN_BIBLE_TEXT, 'markdown').map((r, i) => ({
+      ...r,
+      id: `rule-${i}`,
+      bibleId: 'official',
+      status: 'active' as const,
+    }));
+
+    const result = runDeterministicAudit(cleanFiles, bibleRules);
+    expect(result.findings.some((f) => f.category === 'Motion & Polish')).toBe(false);
+    expect(result.findings.some((f) => f.affectedComponent === 'Assigned Design Bible')).toBe(false);
+  });
+
+  it('does not emit unrequested bouncy button suggestions when no Bible rule asks for them', () => {
+    const result = runDeterministicAudit([
+      {
+        path: 'src/Checkout.tsx',
+        language: 'tsx',
+        size: 200,
+        lineCount: 6,
+        content: `
+          export function Checkout() {
+            return <main><h1>Pay</h1><button type="submit">Pay now</button></main>;
+          }
+        `,
+      },
+    ]);
+
+    const motionSug = result.findings.find((f) => f.category === 'Motion & Polish');
+    expect(motionSug).toBeUndefined();
+  });
+});
+
+describe('10. Isolated button feedback and origin-aware menu checks + DesignUnicorn UI checks', () => {
+  it('parses Isolated button feedback and Origin-aware menus rules in Official Design Bible', () => {
+    const rules = parseDesignBible(OFFICIAL_DESIGN_BIBLE_TEXT, 'markdown');
+    expect(rules.some((r) => r.automatedCheckId === 'shared-button-feedback' && r.classification === 'DEFAULT')).toBe(
+      true,
+    );
+    expect(rules.some((r) => r.automatedCheckId === 'menu-transform-origin' && r.classification === 'DEFAULT')).toBe(
+      true,
+    );
+  });
+
+  it('flags shared loading/copied button state and menus lacking transform-origin as Suggestions, and passes when fixed', () => {
+    const buggy = runDeterministicAudit([
+      {
+        path: 'src/ActionPanel.tsx',
+        language: 'tsx',
+        size: 520,
+        lineCount: 16,
+        content: `
+          export function ActionPanel({ aiBusy, copiedKey, open }: { aiBusy: boolean; copiedKey: string | null; open: boolean }) {
+            return (
+              <main>
+                <h1>Actions</h1>
+                <Button loading={aiBusy} className="active:scale-[0.98]">Options</Button>
+                <Button loading={aiBusy} className="active:scale-[0.98]">AI review</Button>
+                <DropdownMenuContent sideOffset={6}>
+                  <div>Item 1</div>
+                </DropdownMenuContent>
+              </main>
+            );
+          }
+        `,
+      },
+      {
+        path: 'src/app.css',
+        language: 'css',
+        size: 100,
+        lineCount: 3,
+        content: '@media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; } }',
+      },
+    ]);
+
+    expect(
+      buggy.findings.some(
+        (f) => f.verificationStatus === 'Needs review' && f.description.includes('aiBusy'),
+      ),
+    ).toBe(true);
+    expect(
+      buggy.findings.some(
+        (f) => f.verificationStatus === 'Needs review' && f.ruleTitle.includes('DropdownMenuContent'),
+      ),
+    ).toBe(true);
+
+    const fixed = runDeterministicAudit([
+      {
+        path: 'src/ActionPanel.tsx',
+        language: 'tsx',
+        size: 620,
+        lineCount: 18,
+        content: `
+          export function ActionPanel({ aiBusyKey, copiedKey }: { aiBusyKey: string | null; copiedKey: string | null }) {
+            return (
+              <main>
+                <h1>Actions</h1>
+                <Button loading={aiBusyKey === 'options'} className="active:scale-[0.98]">{copiedKey === 'copy-1' ? 'Copied' : 'Options'}</Button>
+                <Button loading={aiBusyKey === 'review'} className="active:scale-[0.98]">{copiedKey === 'copy-2' ? 'Copied' : 'AI review'}</Button>
+                <DropdownMenuContent
+                  sideOffset={6}
+                  style={{ transformOrigin: 'var(--radix-dropdown-menu-content-transform-origin)' }}
+                  className="du-menu"
+                >
+                  <div>Item 1</div>
+                </DropdownMenuContent>
+              </main>
+            );
+          }
+        `,
+      },
+      {
+        path: 'src/app.css',
+        language: 'css',
+        size: 140,
+        lineCount: 4,
+        content:
+          '.du-menu[data-state="open"] { opacity: 1; }\n@media (prefers-reduced-motion: reduce) { * { animation-duration: 0.01ms !important; } }',
+      },
+    ]);
+
+    expect(fixed.findings.some((f) => f.description.includes('sibling buttons'))).toBe(false);
+    expect(fixed.findings.some((f) => f.ruleTitle.includes('DropdownMenuContent'))).toBe(false);
+  });
+
+  it('keeps DesignUnicorn own UI free of shared button state bugs, un-anchored menus, and uses clean Prompt naming', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const root = process.cwd();
+    const targets = [
+      'src/index.css',
+      'src/components/ui.tsx',
+      'src/components/CodeComparisonBlock.tsx',
+      'src/components/FindingsView.tsx',
+      'src/views/ProjectDetailView.tsx',
+      'src/App.tsx',
+    ];
+    const inputs = targets.map((rel) => {
+      const content = fs.readFileSync(path.join(root, rel), 'utf8');
+      return {
+        path: rel,
+        language: rel.endsWith('.css') ? 'css' : 'tsx',
+        size: content.length,
+        lineCount: content.split('\n').length,
+        content,
+      };
+    });
+
+    const selfCheck = runDeterministicAudit(inputs);
+    expect(selfCheck.findings.some((f) => f.description.includes('sibling buttons'))).toBe(false);
+    expect(selfCheck.findings.some((f) => f.description.includes('reuse the identical `copiedKey'))).toBe(false);
+    expect(selfCheck.findings.some((f) => f.observedResult.includes('origin-aware menu animation'))).toBe(false);
+
+    const uiSrc = inputs.find((f) => f.path === 'src/components/ui.tsx')!.content;
+    expect(uiSrc).toContain('--radix-select-content-transform-origin');
+    expect(uiSrc).toContain('--radix-dropdown-menu-content-transform-origin');
+    expect(uiSrc).toContain('--radix-popover-content-transform-origin');
+
+    const findingsSrc = inputs.find((f) => f.path === 'src/components/FindingsView.tsx')!.content;
+    expect(findingsSrc).not.toContain('Prompt list (');
+    expect(findingsSrc).toContain('title="Prompt"');
+  });
+});
+
+

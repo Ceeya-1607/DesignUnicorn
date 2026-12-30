@@ -9,6 +9,7 @@ import * as SwitchPrimitive from '@radix-ui/react-switch';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as ToastPrimitive from '@radix-ui/react-toast';
 import { Icon, type IconName } from './Icon';
+import { captureOrigin, getDialogOriginOffset } from '../lib/originTracker';
 
 // --- Button ---
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
@@ -16,6 +17,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: 'sm' | 'md' | 'lg';
   loading?: boolean;
   icon?: IconName;
+  iconClassName?: string;
 }
 
 export function Button({
@@ -23,13 +25,14 @@ export function Button({
   size = 'md',
   loading = false,
   icon,
+  iconClassName = '',
   disabled,
   className = '',
   children,
   ...props
 }: ButtonProps) {
   const base =
-    'inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap shrink-0 rounded-[var(--radius-md)] transition-colors duration-150 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
+    'inline-flex items-center justify-center gap-2 font-medium whitespace-nowrap shrink-0 rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.98] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100';
   const variants: Record<NonNullable<ButtonProps['variant']>, string> = {
     primary: 'bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)]',
     secondary: 'bg-[var(--surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]',
@@ -38,9 +41,9 @@ export function Button({
     ghost: 'bg-transparent text-[var(--text-primary)] hover:bg-[var(--surface-subtle)]',
   };
   const sizes: Record<NonNullable<ButtonProps['size']>, string> = {
-    sm: 'h-11 px-3.5 text-[14px]',
-    md: 'h-11 px-4 text-[15px]',
-    lg: 'h-12 px-6 text-[16px]',
+    sm: 'h-12 px-5 text-[14px]',
+    md: 'h-12 px-6 text-[15px]',
+    lg: 'h-14 px-7 text-[16px]',
   };
 
   return (
@@ -53,7 +56,7 @@ export function Button({
       {loading ? (
         <Icon name="refresh" size={16} className="animate-spin" />
       ) : icon ? (
-        <Icon name={icon} size={16} />
+        <Icon name={icon} size={16} className={iconClassName} />
       ) : null}
       {children}
     </button>
@@ -65,7 +68,7 @@ export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttribute
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={`h-11 w-full rounded-[var(--radius-md)] bg-[var(--surface-subtle)] px-3.5 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:bg-[var(--surface)] disabled:opacity-50 ${className}`}
+      className={`h-12 w-full rounded-full bg-[var(--surface-subtle)] px-5 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:bg-[var(--surface)] disabled:opacity-50 ${className}`}
       {...props}
     />
   ),
@@ -76,7 +79,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, React.TextareaHTML
   ({ className = '', ...props }, ref) => (
     <textarea
       ref={ref}
-      className={`w-full rounded-[var(--radius-md)] bg-[var(--surface-subtle)] px-3.5 py-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:bg-[var(--surface)] disabled:opacity-50 ${className}`}
+      className={`w-full rounded-[var(--radius-lg)] bg-[var(--surface-subtle)] px-4 py-3 text-[16px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] transition-colors duration-150 focus:bg-[var(--surface)] disabled:opacity-50 ${className}`}
       {...props}
     />
   ),
@@ -109,7 +112,7 @@ export function Field({
   );
 }
 
-// --- Dialog (Radix) ---
+// --- Dialog (Radix, origin-aware from triggering button on desktop and mobile) ---
 export function Dialog({
   open,
   onOpenChange,
@@ -123,13 +126,30 @@ export function Dialog({
   children: React.ReactNode;
   widthClass?: string;
 }) {
+  const originOffsetRef = React.useRef<{ x: number; y: number }>({ x: 0, y: 16 });
+  const prevOpenRef = React.useRef(false);
+
+  // Compute trigger origin synchronously on open so frame 0 launches from the exact tapped button.
+  if (open && !prevOpenRef.current) {
+    originOffsetRef.current = getDialogOriginOffset(captureOrigin());
+  }
+  prevOpenRef.current = open;
+  const originOffset = originOffsetRef.current;
+
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/45 transition-opacity" />
+        <DialogPrimitive.Overlay className="du-overlay fixed inset-0 z-50 bg-black/45 transition-opacity" />
         <DialogPrimitive.Content
           aria-describedby={undefined}
-          className={`fixed left-1/2 top-1/2 z-50 w-[calc(100vw-32px)] ${widthClass} max-h-[88vh] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[var(--radius-xl)] bg-[var(--surface)] p-6 shadow-[var(--elevation-overlay)]`}
+          style={
+            {
+              '--du-dialog-origin-x': `${originOffset.x}px`,
+              '--du-dialog-origin-y': `${originOffset.y}px`,
+              transformOrigin: 'center center',
+            } as React.CSSProperties
+          }
+          className={`du-dialog fixed inset-0 z-50 m-auto h-fit w-[calc(100vw-32px)] ${widthClass} max-h-[88dvh] overflow-y-auto rounded-[var(--radius-xl)] bg-[var(--surface)] p-6 shadow-[var(--elevation-overlay)]`}
         >
           <div className="mb-5 flex items-center justify-between gap-4">
             <DialogPrimitive.Title className="font-display text-[18px] font-semibold tracking-tight text-[var(--text-primary)]">
@@ -139,7 +159,7 @@ export function Dialog({
               <button
                 type="button"
                 aria-label="Close dialog"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-[var(--radius-md)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
+                className="inline-flex h-12 w-12 items-center justify-center rounded-full text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <Icon name="x" size={18} />
               </button>
@@ -157,10 +177,66 @@ export const Tabs = TabsPrimitive.Root;
 export const TabsContent = TabsPrimitive.Content;
 
 export function TabsList({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  const listRef = React.useRef<HTMLDivElement | null>(null);
+  const [indicator, setIndicator] = React.useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+
+  React.useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const active = el.querySelector<HTMLElement>('[role="tab"][data-state="active"]');
+      if (!active) {
+        setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+        return;
+      }
+      setIndicator({
+        left: active.offsetLeft,
+        width: active.offsetWidth,
+        ready: true,
+      });
+    };
+
+    measure();
+
+    const mutationObserver = new MutationObserver(measure);
+    mutationObserver.observe(el, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-state'],
+      childList: true,
+      characterData: true,
+    });
+
+    const resizeObserver = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    resizeObserver?.observe(el);
+    window.addEventListener('resize', measure);
+
+    return () => {
+      mutationObserver.disconnect();
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, []);
+
   return (
     <TabsPrimitive.List
-      className={`flex items-center gap-1 overflow-x-auto pb-1 ${className}`}
+      ref={listRef}
+      className={`relative flex items-center gap-1 overflow-x-auto pb-1 ${className}`}
     >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 left-0 h-12 rounded-full bg-[var(--surface-active)] transition-[transform,width,opacity] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
+        style={{
+          transform: `translateX(${indicator.left}px)`,
+          width: `${indicator.width}px`,
+          opacity: indicator.ready ? 1 : 0,
+        }}
+      />
       {children}
     </TabsPrimitive.List>
   );
@@ -170,7 +246,7 @@ export function TabsTrigger({ value, children }: { value: string; children: Reac
   return (
     <TabsPrimitive.Trigger
       value={value}
-      className="h-11 px-4 text-[14px] font-medium whitespace-nowrap shrink-0 rounded-[var(--radius-md)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-subtle)] hover:text-[var(--text-primary)] data-[state=active]:bg-[var(--surface-active)] data-[state=active]:text-[var(--text-primary)] cursor-pointer"
+      className="relative z-10 h-12 px-3.5 sm:px-5 text-[14px] sm:text-[15px] font-medium whitespace-nowrap shrink-0 rounded-full text-[var(--text-secondary)] transition-colors duration-150 hover:text-[var(--text-primary)] data-[state=active]:bg-transparent data-[state=active]:text-[var(--text-primary)] cursor-pointer"
     >
       {children}
     </TabsPrimitive.Trigger>
@@ -197,29 +273,35 @@ export function Select({
     <SelectPrimitive.Root value={value} onValueChange={onValueChange}>
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
-        className={`inline-flex h-11 items-center justify-between gap-2 rounded-[var(--radius-md)] bg-[var(--surface-subtle)] px-3.5 text-[14px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer whitespace-nowrap shrink-0 ${className}`}
+        className={`inline-flex h-12 min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-full bg-[var(--surface-subtle)] px-5 text-[15px] font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)] cursor-pointer whitespace-nowrap ${className}`}
       >
-        <SelectPrimitive.Value placeholder={placeholder} />
-        <SelectPrimitive.Icon>
-          <Icon name="chevron-down" size={15} className="text-[var(--text-muted)]" />
+        <span className="min-w-0 flex-1 truncate text-left">
+          <SelectPrimitive.Value placeholder={placeholder} />
+        </span>
+        <SelectPrimitive.Icon className="shrink-0">
+          <Icon name="chevron-down" size={16} className="text-[var(--text-muted)]" />
         </SelectPrimitive.Icon>
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Content
           position="popper"
-          sideOffset={4}
-          className="z-50 max-h-64 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--surface)] p-1 shadow-[var(--elevation-popover)]"
+          sideOffset={6}
+          collisionPadding={12}
+          style={{ transformOrigin: 'var(--radix-select-content-transform-origin, top center)' }}
+          className="du-menu z-50 max-h-72 min-w-[var(--radix-select-trigger-width)] max-w-[calc(100vw-24px)] overflow-hidden rounded-[var(--radius-lg)] bg-[var(--surface)] p-1.5 shadow-[var(--elevation-popover)]"
         >
-          <SelectPrimitive.Viewport>
+          <SelectPrimitive.Viewport className="w-full overflow-y-auto overflow-x-hidden">
             {options.map((opt) => (
               <SelectPrimitive.Item
                 key={opt.value}
                 value={opt.value}
-                className="flex h-11 items-center justify-between gap-3 rounded-[var(--radius-sm)] px-3 text-[14px] text-[var(--text-primary)] outline-none cursor-pointer data-[highlighted]:bg-[var(--surface-subtle)]"
+                className="flex min-h-11 items-center justify-between gap-3 rounded-full px-4 py-2 text-[14px] text-[var(--text-primary)] outline-none cursor-pointer data-[highlighted]:bg-[var(--surface-subtle)]"
               >
-                <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
-                <SelectPrimitive.ItemIndicator>
-                  <Icon name="check" size={14} className="text-[var(--accent)]" />
+                <span className="min-w-0 flex-1 truncate">
+                  <SelectPrimitive.ItemText>{opt.label}</SelectPrimitive.ItemText>
+                </span>
+                <SelectPrimitive.ItemIndicator className="shrink-0">
+                  <Icon name="check" size={15} className="text-[var(--accent)]" />
                 </SelectPrimitive.ItemIndicator>
               </SelectPrimitive.Item>
             ))}
@@ -245,13 +327,15 @@ export function DropdownMenu({
         <DropdownPrimitive.Content
           align="end"
           sideOffset={6}
-          className="z-50 min-w-[180px] rounded-[var(--radius-lg)] bg-[var(--surface)] p-1 shadow-[var(--elevation-popover)]"
+          collisionPadding={12}
+          style={{ transformOrigin: 'var(--radix-dropdown-menu-content-transform-origin, top right)' }}
+          className="du-menu z-50 min-w-[180px] rounded-[var(--radius-lg)] bg-[var(--surface)] p-1 shadow-[var(--elevation-popover)]"
         >
           {items.map((item) => (
             <DropdownPrimitive.Item
               key={item.label}
               onSelect={item.onSelect}
-              className={`flex h-11 items-center gap-2.5 rounded-[var(--radius-sm)] px-3 text-[14px] outline-none cursor-pointer data-[highlighted]:bg-[var(--surface-subtle)] ${
+              className={`flex h-12 items-center gap-2.5 rounded-full px-4 text-[15px] outline-none cursor-pointer data-[highlighted]:bg-[var(--surface-subtle)] ${
                 item.danger ? 'text-[var(--status-fail)]' : 'text-[var(--text-primary)]'
               }`}
             >
@@ -307,7 +391,7 @@ export function Switch({
       checked={checked}
       onCheckedChange={onCheckedChange}
       aria-label={label}
-      className="relative inline-flex h-11 w-14 shrink-0 items-center justify-center rounded-[var(--radius-md)] bg-transparent cursor-pointer"
+      className="relative inline-flex h-12 w-14 shrink-0 items-center justify-center rounded-full bg-transparent cursor-pointer"
     >
       <span
         className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
@@ -332,7 +416,9 @@ export function Tooltip({ content, children }: { content: string; children: Reac
       <TooltipPrimitive.Portal>
         <TooltipPrimitive.Content
           sideOffset={6}
-          className="z-50 rounded-[var(--radius-sm)] bg-[var(--surface-inverted)] px-2.5 py-1.5 text-[12px] text-[var(--text-inverted)] shadow-[var(--elevation-popover)]"
+          collisionPadding={10}
+          style={{ transformOrigin: 'var(--radix-tooltip-content-transform-origin, bottom center)' }}
+          className="du-menu z-50 rounded-[var(--radius-sm)] bg-[var(--surface-inverted)] px-2.5 py-1.5 text-[12px] text-[var(--text-inverted)] shadow-[var(--elevation-popover)]"
         >
           {content}
         </TooltipPrimitive.Content>
@@ -356,7 +442,9 @@ export function Popover({
         <PopoverPrimitive.Content
           align="end"
           sideOffset={6}
-          className="z-50 w-72 rounded-[var(--radius-lg)] bg-[var(--surface)] p-4 shadow-[var(--elevation-popover)]"
+          collisionPadding={12}
+          style={{ transformOrigin: 'var(--radix-popover-content-transform-origin, top right)' }}
+          className="du-menu z-50 w-72 rounded-[var(--radius-lg)] bg-[var(--surface)] p-4 shadow-[var(--elevation-popover)]"
         >
           {children}
         </PopoverPrimitive.Content>
@@ -387,7 +475,7 @@ export function ToastBanner({
     <ToastPrimitive.Root
       open={open}
       onOpenChange={onOpenChange}
-      duration={3500}
+      duration={tone === 'error' ? 8000 : 3500}
       className={`fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-[var(--radius-lg)] px-4 py-3 text-[13px] font-medium shadow-[var(--elevation-overlay)] ${toneClass}`}
     >
       <ToastPrimitive.Title>{title}</ToastPrimitive.Title>
@@ -407,11 +495,11 @@ export const ToastViewport = () => <ToastPrimitive.Viewport />;
 export function StatusText({ status }: { status: string }) {
   const lower = status.toLowerCase();
   const colorClass =
-    lower === 'passed' || lower === 'approved' || lower === 'applied' || lower === 'active' || lower === 'ok'
+    lower === 'passed' || lower === 'approved' || lower === 'applied' || lower === 'active' || lower === 'ok' || lower === 'verified'
       ? 'text-[var(--status-pass)]'
-      : lower === 'failed' || lower === 'critical' || lower === 'rejected'
+      : lower === 'failed' || lower === 'critical' || lower === 'rejected' || lower === 'invalid key' || lower === 'out of credits' || lower === 'provider error'
         ? 'text-[var(--status-fail)]'
-        : lower === 'needs review' || lower === 'high' || lower === 'warning' || lower === 'default'
+        : lower === 'needs review' || lower === 'high' || lower === 'warning' || lower === 'default' || lower === 'rate limited' || lower === 'model unavailable' || lower === 'saved (not tested)'
           ? 'text-[var(--status-warn)]'
           : lower === 'intentionally overridden' || lower === 'required'
             ? 'text-[var(--status-info)]'
@@ -420,12 +508,84 @@ export function StatusText({ status }: { status: string }) {
   return <span className={`font-medium whitespace-nowrap ${colorClass}`}>{status}</span>;
 }
 
+// --- Rolling Number (Design Bible Section 6 signature detail, < 500ms, respects reduced motion) ---
+export function RollingNumber({
+  value,
+  prefix = '',
+  suffix = '',
+  duration = 360,
+  className = '',
+}: {
+  value: number;
+  prefix?: string;
+  suffix?: string;
+  duration?: number;
+  className?: string;
+}) {
+  const safeTarget = Number.isFinite(value) ? value : 0;
+  const [display, setDisplay] = React.useState(safeTarget);
+  const currentRef = React.useRef(0);
+  const didMountRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReduced || duration <= 0) {
+      currentRef.current = safeTarget;
+      setDisplay(safeTarget);
+      didMountRef.current = true;
+      return;
+    }
+
+    const from = didMountRef.current ? currentRef.current : 0;
+    didMountRef.current = true;
+    if (from === safeTarget) {
+      currentRef.current = safeTarget;
+      setDisplay(safeTarget);
+      return;
+    }
+
+    const clampedDuration = Math.min(480, duration);
+    let rafId = 0;
+    const start = performance.now();
+
+    const step = (now: number) => {
+      const elapsed = now - start;
+      const t = Math.min(1, elapsed / clampedDuration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const next = Math.round(from + (safeTarget - from) * eased);
+      currentRef.current = next;
+      setDisplay(next);
+      if (t < 1) {
+        rafId = window.requestAnimationFrame(step);
+      } else {
+        currentRef.current = safeTarget;
+        setDisplay(safeTarget);
+      }
+    };
+
+    rafId = window.requestAnimationFrame(step);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [safeTarget, duration]);
+
+  return (
+    <span className={`tabular-nums ${className}`}>
+      {prefix}
+      {display}
+      {suffix}
+    </span>
+  );
+}
+
 // --- Progress Bar ---
 export function ProgressBar({ value, label }: { value: number; label: string }) {
   const pct = Math.max(0, Math.min(100, value));
   return (
     <div
-      className="h-2 w-full overflow-hidden rounded-[var(--radius-sm)] bg-[var(--surface-subtle)]"
+      className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--surface-subtle)]"
       role="progressbar"
       aria-valuenow={pct}
       aria-valuemin={0}
@@ -433,7 +593,7 @@ export function ProgressBar({ value, label }: { value: number; label: string }) 
       aria-label={label}
     >
       <div
-        className="h-full bg-[var(--accent)] transition-transform duration-200 origin-left"
+        className="h-full rounded-full bg-[var(--accent)] transition-transform duration-200 origin-left"
         style={{ transform: `scaleX(${pct / 100})` }}
       />
     </div>
@@ -443,11 +603,13 @@ export function ProgressBar({ value, label }: { value: number; label: string }) 
 // --- Empty State ---
 export function EmptyState({
   title,
+  description,
   actionLabel,
   onAction,
   icon = 'folders',
 }: {
   title: string;
+  description?: string;
   actionLabel?: string;
   onAction?: () => void;
   icon?: IconName;
@@ -455,7 +617,12 @@ export function EmptyState({
   return (
     <div className="flex flex-col items-start gap-4 rounded-[var(--radius-lg)] bg-[var(--surface)] px-6 py-10">
       <Icon name={icon} size={22} className="text-[var(--text-muted)]" />
-      <p className="font-display text-[16px] font-semibold text-[var(--text-primary)]">{title}</p>
+      <div className="flex flex-col gap-1.5">
+        <p className="font-display text-[16px] font-semibold text-[var(--text-primary)]">{title}</p>
+        {description ? (
+          <p className="max-w-lg text-[14px] leading-relaxed text-[var(--text-secondary)]">{description}</p>
+        ) : null}
+      </div>
       {actionLabel && onAction ? (
         <Button variant="primary" size="md" onClick={onAction}>
           {actionLabel}

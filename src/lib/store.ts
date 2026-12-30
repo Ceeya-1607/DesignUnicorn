@@ -14,6 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { redactSecrets } from '../../shared/secretRedaction';
 import type {
   AiUsageLogRecord,
   AuditRecord,
@@ -241,13 +242,20 @@ export async function replaceProjectFiles(
   files: Array<{ path: string; language: string; size: number; lineCount: number; content: string }>,
   repoUrl?: string,
   onProgress?: (pct: number, stage: string) => void,
+  signal?: AbortSignal,
 ): Promise<ProjectFileRecord[]> {
   const path = `projects/${projectId}/files`;
   try {
+    if (signal?.aborted) {
+      throw new DOMException('Upload cancelled.', 'AbortError');
+    }
     onProgress?.(55, 'Clearing previous files');
     const existing = await getDocs(
       query(collection(db, path), where('ownerId', '==', ownerId), limit(200)),
     );
+    if (signal?.aborted) {
+      throw new DOMException('Upload cancelled.', 'AbortError');
+    }
     if (!existing.empty) {
       const delBatch = writeBatch(db);
       existing.docs.forEach((d) => delBatch.delete(d.ref));
@@ -268,6 +276,9 @@ export async function replaceProjectFiles(
 
     await Promise.all(
       chunks.map(async (chunk) => {
+        if (signal?.aborted) {
+          throw new DOMException('Upload cancelled.', 'AbortError');
+        }
         const batch = writeBatch(db);
         for (const file of chunk) {
           const fileId = makeId('fil');
@@ -275,7 +286,7 @@ export async function replaceProjectFiles(
           const safeLineCount = Math.max(0, Math.min(50000, file.lineCount));
           const safePath = clampStr(file.path, 300);
           const safeLang = clampStr(file.language, 40);
-          const safeContent = clampStr(file.content, 119000);
+          const safeContent = clampStr(redactSecrets(file.content), 119000);
           totalBytes += safeSize;
           savedRecords.push({
             id: fileId,
@@ -373,7 +384,7 @@ export async function createDesignBibleWithRules(
       description: clampStr(input.description.trim(), 600),
       sourceType: input.sourceType,
       sourceName: clampStr(input.sourceName, 180),
-      rawText: clampStr(input.rawText, 199000),
+      rawText: clampStr(redactSecrets(input.rawText), 199000),
       ruleCount: input.rules.length,
       conflictCount,
       createdAt: serverTimestamp(),
@@ -397,8 +408,8 @@ export async function createDesignBibleWithRules(
           ruleKey: clampStr(r.ruleKey, 80),
           category: clampStr(r.category, 60),
           title: clampStr(r.title, 180),
-          description: clampStr(r.description, 1000),
-          originalWording: clampStr(r.originalWording, 1500),
+          description: clampStr(redactSecrets(r.description), 1000),
+          originalWording: clampStr(redactSecrets(r.originalWording), 1500),
           sourceReference: clampStr(r.sourceReference, 200),
           classification: r.classification,
           severity: r.severity,
@@ -630,14 +641,14 @@ export async function saveAuditRun(
           ...(f.confidence ? { confidence: f.confidence } : {}),
           classification: f.classification,
           checkSource: f.checkSource,
-          description: clampStr(f.description, 1200),
+          description: clampStr(redactSecrets(f.description), 1200),
           evidenceFile: clampStr(f.evidenceFile, 300),
           evidenceLine: Math.max(0, Math.min(100000, f.evidenceLine)),
-          evidenceExcerpt: clampStr(f.evidenceExcerpt, 1200),
+          evidenceExcerpt: clampStr(redactSecrets(f.evidenceExcerpt), 1200),
           affectedComponent: clampStr(f.affectedComponent, 160),
           expectedResult: clampStr(f.expectedResult, 600),
-          observedResult: clampStr(f.observedResult, 600),
-          recommendedCorrection: clampStr(f.recommendedCorrection, 1000),
+          observedResult: clampStr(redactSecrets(f.observedResult), 600),
+          recommendedCorrection: clampStr(redactSecrets(f.recommendedCorrection), 1000),
           ...(f.mustNotBreak ? { mustNotBreak: clampStr(f.mustNotBreak, 600) } : {}),
           verificationStatus: f.verificationStatus,
           overrideReason: '',
@@ -648,9 +659,13 @@ export async function saveAuditRun(
       await batch.commit();
     }
 
+    const auditNeedsReviewCount = auditInput.findings.filter(
+      (f) => f.verificationStatus === 'Needs review' && f.category !== 'Generic AI Patterns',
+    ).length;
+
     await updateDoc(doc(db, 'projects', projectId), {
       latestAuditId: auditId,
-      openFindingsCount: auditInput.counts.failed + auditInput.counts.needsReview,
+      openFindingsCount: auditInput.counts.failed + auditNeedsReviewCount,
       highPriorityCount: auditInput.counts.critical + auditInput.counts.high,
       ...(auditInput.compliancePct !== null ? { compliancePct: auditInput.compliancePct } : {}),
       updatedAt: serverTimestamp(),
@@ -743,9 +758,9 @@ export async function createImprovement(
       findingIds: input.findingIds.slice(0, 25),
       title: clampStr(input.title, 180),
       kind: input.kind,
-      content: clampStr(input.content, 11900),
-      advantages: clampStr(input.advantages || '', 2000),
-      disadvantages: clampStr(input.disadvantages || '', 2000),
+      content: clampStr(redactSecrets(input.content), 11900),
+      advantages: clampStr(redactSecrets(input.advantages || ''), 2000),
+      disadvantages: clampStr(redactSecrets(input.disadvantages || ''), 2000),
       targetFile: clampStr(input.targetFile || '', 300),
       approvalStatus: 'draft',
       provider: clampStr(input.provider, 60),

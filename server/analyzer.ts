@@ -8,6 +8,9 @@ import type {
   RuleSeverity,
   SourceFileInput,
 } from './types.ts';
+import { redactSecrets } from '../shared/secretRedaction.ts';
+import { lineNumberAtOffset, parseCssRules } from '../shared/cssRules.ts';
+import { buildRuleCoverageSummary } from '../shared/ruleCoverage.ts';
 
 interface RgbColor {
   r: number;
@@ -46,6 +49,8 @@ const STYLE_PREFERENCE_CHECK_IDS = new Set([
   'input-font-size-16',
   'missing-responsive-breakpoints',
   'missing-loading-empty-states',
+  'shared-button-feedback',
+  'menu-transform-origin',
 ]);
 
 const GENERIC_FALLBACK_FONTS = new Set([
@@ -209,7 +214,7 @@ function lineNumberAt(content: string, index: number): number {
 function excerptAt(content: string, lineNumber: number): string {
   const lines = content.split(/\r?\n/);
   const start = Math.max(0, lineNumber - 1);
-  return (lines[start] || '').trim().slice(0, 260);
+  return redactSecrets((lines[start] || '').trim().slice(0, 260));
 }
 
 function componentNameFromPath(filePath: string): string {
@@ -223,6 +228,12 @@ function findMatchingRule(
   checkId: string,
 ): AssignedRuleInput | undefined {
   return assignedRules.find((r) => r.status === 'active' && r.automatedCheckId === checkId);
+}
+
+// Strict Bible enforcement: checks not written in the Official Design Bible only run when
+// explicitly enabled by an active rule in the user's assigned Design Bible.
+function isCustomCheckEnabled(assignedRules: AssignedRuleInput[], checkId: string): boolean {
+  return Boolean(findMatchingRule(assignedRules, checkId));
 }
 
 function clampClassification(checkId: string, classification: RuleClassification): RuleClassification {
@@ -579,85 +590,75 @@ export function runDeterministicAudit(
     }
   }
 
-  // Pass 1: Parse CSS/SCSS/HTML blocks for contrast, used fonts, border radius, and spacing
+  // Pass 1: Parse CSS/SCSS/HTML blocks with shared rule parser (skips leading whitespace/comments & handles @media)
   for (const file of scannableFiles) {
     if (!['css', 'scss', 'html'].includes(file.language)) continue;
     if (['css', 'scss'].includes(file.language) && (isThirdPartyCssFile(file.path, file.content) || isMinifiedOrBuiltBundle(file.path, file.content))) {
       continue;
     }
-    const content = file.content;
-    const cssWithoutFontFace = stripFontFaceBlocks(content);
+    const content = file.content.replace(/\r\n/g, '\n');
+    const parsedRules = parseCssRules(content, { skipFontFace: true, skipKeyframes: true });
 
-    const blockRegex = /([^{}]+)\{([^{}]+)\}/g;
-    let m: RegExpExecArray | null;
-    while ((m = blockRegex.exec(cssWithoutFontFace)) !== null) {
-      const selector = m[1].trim();
-      const body = m[2];
-      const blockLine = lineNumberAt(content, m.index);
+    for (const rule of parsedRules) {
+      const selector = rule.selector;
+      const blockLine = rule.startLine;
 
-      // Contrast check inside CSS rule blocks
-      const colorMatch = body.match(/(?:^|[;\s])color\s*:\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|white|black)/i);
-      const bgMatch = body.match(/background(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|white|black)/i);
-      if (colorMatch && bgMatch) {
-        const fg = parseColorToRgb(colorMatch[1]);
-        const bg = parseColorToRgb(bgMatch[1]);
+      // Contrast check inside CSS rule blocks (using the exact same parsed rule & declarations)
+      const colorDecl = rule.declarations.find((d) => d.property === 'color');
+      const bgDecl = rule.declarations.find((d) => d.property === 'background-color' || d.property === 'background');
+      const colorValMatch = colorDecl?.value.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|white|black)\b/i);
+      const bgValMatch = bgDecl?.value.match(/(#[0-9a-fA-F]{3,8}|rgba?\([^)]+\)|white|black)\b/i);
+      if (colorValMatch && bgValMatch) {
+        const fg = parseColorToRgb(colorValMatch[1]);
+        const bg = parseColorToRgb(bgValMatch[1]);
         if (fg && bg) {
           const ratio = contrastRatio(fg, bg);
           if (ratio < 4.5) {
             lowContrastIssues.push({
               file: file.path,
               line: blockLine,
-              fg: colorMatch[1],
-              bg: bgMatch[1],
+              fg: colorValMatch[1],
+              bg: bgValMatch[1],
               ratio,
-              excerpt: `${selector} { color: ${colorMatch[1]}; background: ${bgMatch[1]}; }`.slice(0, 260),
+              excerpt: `${selector} { color: ${colorValMatch[1]}; background: ${bgValMatch[1]}; }`.slice(0, 260),
             });
           }
         }
       }
 
-      // Used font family tracking (skip @font-face, icon fonts, fallbacks, and unused token defs)
-      const ffRegex = /font-family\s*:\s*([^;]+)/gi;
-      let ffm: RegExpExecArray | null;
-      while ((ffm = ffRegex.exec(body)) !== null) {
-        const line = lineNumberAt(content, m.index + ffm.index);
-        recordUsedFont(ffm[1], file.path, line);
-      }
-
-      // Border radius tracking
-      const radiusRegex = /border-radius\s*:\s*([^;]+)/gi;
-      let rm: RegExpExecArray | null;
-      while ((rm = radiusRegex.exec(body)) !== null) {
-        const val = rm[1].trim().toLowerCase();
-        if (!val.startsWith('var(') && val !== 'inherit' && val !== '0' && val !== '0px') {
-          const list = radiusValues.get(val) || [];
-          const line = lineNumberAt(content, m.index + rm.index);
-          list.push({ file: file.path, line, excerpt: excerptAt(content, line) });
-          radiusValues.set(val, list);
-        }
-      }
-
-      // Spacing off-grid check (4px grid) in CSS/SCSS
-      const spacingRegex = /(?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left|inline|block))?\s*:\s*([^;]+)/gi;
-      let sm: RegExpExecArray | null;
-      while ((sm = spacingRegex.exec(body)) !== null) {
-        const pxMatches = sm[1].match(/\b(\d+(?:\.\d+)?)px\b/g) || [];
-        for (const px of pxMatches) {
-          const num = parseFloat(px);
-          if (num > 2 && num % 4 !== 0) {
-            const line = lineNumberAt(content, m.index + sm.index);
-            offGridSpacing.push({
-              file: file.path,
-              line,
-              value: px,
-              source: 'CSS',
-              excerpt: excerptAt(content, line),
-            });
+      // Declarations for fonts, radii, and spacing taken from the same parsed rule
+      for (const decl of rule.declarations) {
+        if (decl.property === 'font-family') {
+          recordUsedFont(decl.value, file.path, decl.line);
+        } else if (decl.property === 'border-radius') {
+          const val = decl.value.trim().toLowerCase();
+          if (!val.startsWith('var(') && val !== 'inherit' && val !== '0' && val !== '0px') {
+            const list = radiusValues.get(val) || [];
+            list.push({ file: file.path, line: decl.line, excerpt: excerptAt(content, decl.line) });
+            radiusValues.set(val, list);
+          }
+        } else if (
+          /^(?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left|inline|block))?$/.test(decl.property)
+        ) {
+          const pxMatches = decl.value.match(/\b(\d+(?:\.\d+)?)px\b/g) || [];
+          for (const px of pxMatches) {
+            const num = parseFloat(px);
+            if (num > 2 && num % 4 !== 0) {
+              offGridSpacing.push({
+                file: file.path,
+                line: decl.line,
+                value: px,
+                source: 'CSS',
+                excerpt: excerptAt(content, decl.line),
+              });
+            }
           }
         }
       }
     }
   }
+  void stripFontFaceBlocks;
+  void lineNumberAtOffset;
 
   // Pass 2: Scan TSX/JSX/JS/TS/CSS/HTML for raw hex literals, inline style spacing/fonts, and Tailwind utilities
   for (const file of scannableFiles) {
@@ -822,52 +823,54 @@ export function runDeterministicAudit(
     });
   }
 
-  // Emit Spacing Check — DEFAULT (never REQUIRED), report EVERY off-grid instance
-  const spacingMeta = getRuleMeta(
-    assignedRules,
-    'inconsistent-spacing',
-    'Consistent 4px/8px spacing scale',
-    'DEFAULT',
-    'medium',
-  );
-  if (offGridSpacing.length > 0) {
-    for (const item of offGridSpacing) {
+  // Emit Spacing Check ONLY when explicitly requested by an assigned Design Bible rule (not in Official Bible)
+  if (isCustomCheckEnabled(assignedRules, 'inconsistent-spacing')) {
+    const spacingMeta = getRuleMeta(
+      assignedRules,
+      'inconsistent-spacing',
+      'Consistent 4px/8px spacing scale',
+      'DEFAULT',
+      'medium',
+    );
+    if (offGridSpacing.length > 0) {
+      for (const item of offGridSpacing) {
+        findings.push({
+          findingCode: nextCode(),
+          category: 'Spacing',
+          ...spacingMeta,
+          confidence: 'confirmed',
+          checkSource: 'deterministic',
+          description: `Off-grid spacing value ${item.value} found in ${item.source} declaration (not divisible by 4px).`,
+          evidenceFile: item.file,
+          evidenceLine: item.line,
+          evidenceExcerpt: item.excerpt,
+          affectedComponent: componentNameFromPath(item.file),
+          expectedResult: 'Spacing values align to a consistent 4px or 8px modular scale (DEFAULT).',
+          observedResult: `${item.value} in ${item.source}.`,
+          recommendedCorrection: `Replace ${item.value} with the nearest 4px/8px spacing token or increment if not an intentional optical adjustment.`,
+          mustNotBreak: 'Keep element alignment, responsive wrapping, and inner-to-outer padding balance intact.',
+          verificationStatus: 'Needs review',
+        });
+      }
+    } else {
       findings.push({
         findingCode: nextCode(),
         category: 'Spacing',
         ...spacingMeta,
         confidence: 'confirmed',
         checkSource: 'deterministic',
-        description: `Off-grid spacing value ${item.value} found in ${item.source} declaration (not divisible by 4px).`,
-        evidenceFile: item.file,
-        evidenceLine: item.line,
-        evidenceExcerpt: item.excerpt,
-        affectedComponent: componentNameFromPath(item.file),
-        expectedResult: 'Spacing values align to a consistent 4px or 8px modular scale (DEFAULT).',
-        observedResult: `${item.value} in ${item.source}.`,
-        recommendedCorrection: `Replace ${item.value} with the nearest 4px/8px spacing token or increment if not an intentional optical adjustment.`,
-        mustNotBreak: 'Keep element alignment, responsive wrapping, and inner-to-outer padding balance intact.',
-        verificationStatus: 'Needs review',
+        description: 'No off-grid pixel spacing declarations were detected across first-party CSS, inline style objects, or arbitrary utility classes.',
+        evidenceFile: cssFiles[0]?.path || markupFiles[0]?.path || '',
+        evidenceLine: 1,
+        evidenceExcerpt: 'All static px spacing values aligned to the 4px modular grid.',
+        affectedComponent: 'Stylesheets & Components',
+        expectedResult: 'Spacing values align to a 4px/8px modular scale.',
+        observedResult: '0 off-grid spacing declarations found.',
+        recommendedCorrection: 'No action required.',
+        mustNotBreak: 'Maintain the existing spacing tokens.',
+        verificationStatus: cssFiles.length > 0 || markupFiles.length > 0 ? 'Passed' : 'Not applicable',
       });
     }
-  } else {
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Spacing',
-      ...spacingMeta,
-      confidence: 'confirmed',
-      checkSource: 'deterministic',
-      description: 'No off-grid pixel spacing declarations were detected across first-party CSS, inline style objects, or arbitrary utility classes.',
-      evidenceFile: cssFiles[0]?.path || markupFiles[0]?.path || '',
-      evidenceLine: 1,
-      evidenceExcerpt: 'All static px spacing values aligned to the 4px modular grid.',
-      affectedComponent: 'Stylesheets & Components',
-      expectedResult: 'Spacing values align to a 4px/8px modular scale.',
-      observedResult: '0 off-grid spacing declarations found.',
-      recommendedCorrection: 'No action required.',
-      mustNotBreak: 'Maintain the existing spacing tokens.',
-      verificationStatus: cssFiles.length > 0 || markupFiles.length > 0 ? 'Passed' : 'Not applicable',
-    });
   }
 
   // Emit Typography Check — count ONLY families actually used in app source (excluding icon fonts & fallbacks)
@@ -917,38 +920,40 @@ export function runDeterministicAudit(
     });
   }
 
-  // Emit separate findings for loaded-but-unused fonts (DEFAULT, never REQUIRED)
+  // Track loaded-but-unused fonts for summary metrics; emit findings ONLY if explicitly requested by assigned Design Bible
   const unusedLoadedFonts: LoadedFontRef[] = [];
   for (const [norm, ref] of loadedFonts.entries()) {
     if (!usedFonts.has(norm)) {
       unusedLoadedFonts.push(ref);
     }
   }
-  const unusedFontMeta = getRuleMeta(
-    assignedRules,
-    'unused-font',
-    'Remove or apply loaded-but-unused fonts',
-    'DEFAULT',
-    'low',
-  );
-  for (const ref of unusedLoadedFonts) {
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Typography',
-      ...unusedFontMeta,
-      confidence: 'needs review',
-      checkSource: 'deterministic',
-      description: `Font family "${ref.name}" is loaded via ${ref.source} but does not appear in any font-family declaration, inline fontFamily, or font utility in the scanned source.`,
-      evidenceFile: ref.file,
-      evidenceLine: ref.line,
-      evidenceExcerpt: ref.excerpt,
-      affectedComponent: componentNameFromPath(ref.file),
-      expectedResult: 'Every loaded webfont is intentionally referenced in app styles to avoid wasted network payload.',
-      observedResult: `"${ref.name}" loaded via ${ref.source}, 0 active references detected in source.`,
-      recommendedCorrection: `Either apply "${ref.name}" via a font token/rule or remove the unused ${ref.source} declaration after confirming no dynamic runtime theme loads it.`,
-      mustNotBreak: 'Do not remove actively used fonts, icon fonts, or fallback stacks.',
-      verificationStatus: 'Needs review',
-    });
+  if (isCustomCheckEnabled(assignedRules, 'unused-font')) {
+    const unusedFontMeta = getRuleMeta(
+      assignedRules,
+      'unused-font',
+      'Remove or apply loaded-but-unused fonts',
+      'DEFAULT',
+      'low',
+    );
+    for (const ref of unusedLoadedFonts) {
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Typography',
+        ...unusedFontMeta,
+        confidence: 'needs review',
+        checkSource: 'deterministic',
+        description: `Font family "${ref.name}" is loaded via ${ref.source} but does not appear in any font-family declaration, inline fontFamily, or font utility in the scanned source.`,
+        evidenceFile: ref.file,
+        evidenceLine: ref.line,
+        evidenceExcerpt: ref.excerpt,
+        affectedComponent: componentNameFromPath(ref.file),
+        expectedResult: 'Every loaded webfont is intentionally referenced in app styles to avoid wasted network payload.',
+        observedResult: `"${ref.name}" loaded via ${ref.source}, 0 active references detected in source.`,
+        recommendedCorrection: `Either apply "${ref.name}" via a font token/rule or remove the unused ${ref.source} declaration after confirming no dynamic runtime theme loads it.`,
+        mustNotBreak: 'Do not remove actively used fonts, icon fonts, or fallback stacks.',
+        verificationStatus: 'Needs review',
+      });
+    }
   }
 
   // Border Radius Consistency Check (DEFAULT, never REQUIRED)
@@ -959,7 +964,7 @@ export function runDeterministicAudit(
     'DEFAULT',
     'low',
   );
-  if (radiusValues.size > 4) {
+  if (radiusValues.size > 6) {
     const firstEntry = Array.from(radiusValues.entries())[0];
     findings.push({
       findingCode: nextCode(),
@@ -972,7 +977,7 @@ export function runDeterministicAudit(
       evidenceLine: firstEntry?.[1][0]?.line || 1,
       evidenceExcerpt: Array.from(radiusValues.keys()).join(', ').slice(0, 260),
       affectedComponent: 'Components',
-      expectedResult: 'A restrained scale of 3–4 deliberate radius values derived from shared tokens (DEFAULT).',
+      expectedResult: 'A restrained scale of 3–6 deliberate radius values derived from shared tokens (DEFAULT).',
       observedResult: `${radiusValues.size} distinct radius values detected.`,
       recommendedCorrection: 'Define --radius-sm, --radius-md, and --radius-lg tokens and calculate inner radius = outer radius minus padding.',
       mustNotBreak: 'Preserve intentional circular avatars/indicators and nested corner curvature.',
@@ -998,115 +1003,119 @@ export function runDeterministicAudit(
     });
   }
 
-  // Raw Color Usage Check (DEFAULT, never REQUIRED)
-  const colorUsageMeta = getRuleMeta(
-    assignedRules,
-    'excessive-color-usage',
-    'Centralized color tokens (avoid scattered hex literals)',
-    'DEFAULT',
-    'medium',
-  );
-  if (rawHexLocations.size > 14) {
-    const first = Array.from(rawHexLocations.entries())[0];
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Color & Contrast',
-      ...colorUsageMeta,
-      confidence: 'needs review',
-      checkSource: 'deterministic',
-      description: `Detected ${rawHexLocations.size} unique raw hex color literals outside CSS custom property definitions.`,
-      evidenceFile: first?.[1][0]?.file || '',
-      evidenceLine: first?.[1][0]?.line || 1,
-      evidenceExcerpt: Array.from(rawHexLocations.keys()).slice(0, 14).join(', '),
-      affectedComponent: 'Color System',
-      expectedResult: 'Colors flow through centralized semantic CSS variables or theme tokens (<= 14 raw literals, DEFAULT).',
-      observedResult: `${rawHexLocations.size} unique raw hex color literals scattered across source files.`,
-      recommendedCorrection: 'Promote repeated surface, text, and semantic colors into :root / .dark CSS variables and reference them with var(--token).',
-      mustNotBreak: 'Maintain existing light/dark theme contrast ratios and brand colors.',
-      verificationStatus: 'Needs review',
-    });
-  } else {
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Color & Contrast',
-      ...colorUsageMeta,
-      confidence: 'confirmed',
-      checkSource: 'deterministic',
-      description: `Raw color literal usage is controlled (${rawHexLocations.size} unique raw hex value(s) outside token definitions).`,
-      evidenceFile: cssFiles[0]?.path || markupFiles[0]?.path || '',
-      evidenceLine: 1,
-      evidenceExcerpt: Array.from(rawHexLocations.keys()).join(', ') || '0 raw hex literals outside token blocks.',
-      affectedComponent: 'Color System',
-      expectedResult: '<= 14 raw hex color literals outside token definitions.',
-      observedResult: `${rawHexLocations.size} unique raw hex literal(s).`,
-      recommendedCorrection: 'No action required.',
-      mustNotBreak: 'Keep semantic color variables intact.',
-      verificationStatus: 'Passed',
-    });
-  }
-
-  // Unused & Duplicate CSS Tokens (DEFAULT, never REQUIRED)
-  const tokenMeta = getRuleMeta(
-    assignedRules,
-    'unused-duplicate-tokens',
-    'No unused or duplicate design tokens',
-    'DEFAULT',
-    'low',
-  );
-  const tokensByVal = new Map<string, string[]>();
-  const unusedTokens: string[] = [];
-  for (const [name, meta] of declaredTokens.entries()) {
-    const valKey = meta.value.toLowerCase();
-    const list = tokensByVal.get(valKey) || [];
-    list.push(name);
-    tokensByVal.set(valKey, list);
-    if (!usedTokenNames.has(name) && !name.startsWith('--tw-')) {
-      unusedTokens.push(name);
+  // Raw Color Usage Check ONLY when explicitly requested by an assigned Design Bible rule (not in Official Bible)
+  if (isCustomCheckEnabled(assignedRules, 'excessive-color-usage')) {
+    const colorUsageMeta = getRuleMeta(
+      assignedRules,
+      'excessive-color-usage',
+      'Centralized color tokens (avoid scattered hex literals)',
+      'DEFAULT',
+      'medium',
+    );
+    if (rawHexLocations.size > 14) {
+      const first = Array.from(rawHexLocations.entries())[0];
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Color & Contrast',
+        ...colorUsageMeta,
+        confidence: 'needs review',
+        checkSource: 'deterministic',
+        description: `Detected ${rawHexLocations.size} unique raw hex color literals outside CSS custom property definitions.`,
+        evidenceFile: first?.[1][0]?.file || '',
+        evidenceLine: first?.[1][0]?.line || 1,
+        evidenceExcerpt: Array.from(rawHexLocations.keys()).slice(0, 14).join(', '),
+        affectedComponent: 'Color System',
+        expectedResult: 'Colors flow through centralized semantic CSS variables or theme tokens (<= 14 raw literals, DEFAULT).',
+        observedResult: `${rawHexLocations.size} unique raw hex color literals scattered across source files.`,
+        recommendedCorrection: 'Promote repeated surface, text, and semantic colors into :root / .dark CSS variables and reference them with var(--token).',
+        mustNotBreak: 'Maintain existing light/dark theme contrast ratios and brand colors.',
+        verificationStatus: 'Needs review',
+      });
+    } else {
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Color & Contrast',
+        ...colorUsageMeta,
+        confidence: 'confirmed',
+        checkSource: 'deterministic',
+        description: `Raw color literal usage is controlled (${rawHexLocations.size} unique raw hex value(s) outside token definitions).`,
+        evidenceFile: cssFiles[0]?.path || markupFiles[0]?.path || '',
+        evidenceLine: 1,
+        evidenceExcerpt: Array.from(rawHexLocations.keys()).join(', ') || '0 raw hex literals outside token blocks.',
+        affectedComponent: 'Color System',
+        expectedResult: '<= 14 raw hex color literals outside token definitions.',
+        observedResult: `${rawHexLocations.size} unique raw hex literal(s).`,
+        recommendedCorrection: 'No action required.',
+        mustNotBreak: 'Keep semantic color variables intact.',
+        verificationStatus: 'Passed',
+      });
     }
   }
-  const duplicateTokenGroups = Array.from(tokensByVal.entries()).filter(([, names]) => names.length > 1);
-  if (duplicateTokenGroups.length > 0 || unusedTokens.length > 3) {
-    const firstToken = unusedTokens[0]
-      ? declaredTokens.get(unusedTokens[0])
-      : declaredTokens.get(duplicateTokenGroups[0][1][0]);
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Tokens',
-      ...tokenMeta,
-      confidence: 'needs review',
-      checkSource: 'deterministic',
-      description: `Found ${duplicateTokenGroups.length} duplicate token value group(s) and ${unusedTokens.length} unreferenced CSS custom propert${unusedTokens.length === 1 ? 'y' : 'ies'}.`,
-      evidenceFile: firstToken?.file || '',
-      evidenceLine: firstToken?.line || 1,
-      evidenceExcerpt: [
-        duplicateTokenGroups.length > 0 ? `Duplicates: ${duplicateTokenGroups.slice(0, 3).map(([v, n]) => `${n.join('=')}: ${v}`).join('; ')}` : '',
-        unusedTokens.length > 0 ? `Unused: ${unusedTokens.slice(0, 6).join(', ')}` : '',
-      ].filter(Boolean).join(' | ').slice(0, 260),
-      affectedComponent: 'Design Tokens',
-      expectedResult: 'Tokens are uniquely named and actively consumed via var(--token) (DEFAULT).',
-      observedResult: `${duplicateTokenGroups.length} duplicate group(s), ${unusedTokens.length} unused token(s).`,
-      recommendedCorrection: 'Alias redundant tokens intentionally or remove unused custom properties from the stylesheet.',
-      mustNotBreak: 'Do not remove CSS variables that may be referenced by third-party components or inline JS.',
-      verificationStatus: 'Needs review',
-    });
-  } else if (declaredTokens.size > 0) {
-    findings.push({
-      findingCode: nextCode(),
-      category: 'Tokens',
-      ...tokenMeta,
-      confidence: 'confirmed',
-      checkSource: 'deterministic',
-      description: `Inspected ${declaredTokens.size} CSS custom property definitions with ${unusedTokens.length} unused and 0 duplicate groups.`,
-      evidenceFile: cssFiles[0]?.path || '',
-      evidenceLine: 1,
-      evidenceExcerpt: Array.from(declaredTokens.keys()).slice(0, 8).join(', '),
-      affectedComponent: 'Design Tokens',
-      expectedResult: 'Clean, consumed design token definitions.',
-      observedResult: `${declaredTokens.size} tokens declared; ${usedTokenNames.size} referenced.`,
-      recommendedCorrection: 'No action required.',
-      mustNotBreak: 'Keep token names consistent.',
-      verificationStatus: 'Passed',
-    });
+
+  // Unused & Duplicate CSS Tokens ONLY when explicitly requested by an assigned Design Bible rule (not in Official Bible)
+  if (isCustomCheckEnabled(assignedRules, 'unused-duplicate-tokens')) {
+    const tokenMeta = getRuleMeta(
+      assignedRules,
+      'unused-duplicate-tokens',
+      'No unused or duplicate design tokens',
+      'DEFAULT',
+      'low',
+    );
+    const tokensByVal = new Map<string, string[]>();
+    const unusedTokens: string[] = [];
+    for (const [name, meta] of declaredTokens.entries()) {
+      const valKey = meta.value.toLowerCase();
+      const list = tokensByVal.get(valKey) || [];
+      list.push(name);
+      tokensByVal.set(valKey, list);
+      if (!usedTokenNames.has(name) && !name.startsWith('--tw-')) {
+        unusedTokens.push(name);
+      }
+    }
+    const duplicateTokenGroups = Array.from(tokensByVal.entries()).filter(([, names]) => names.length > 1);
+    if (duplicateTokenGroups.length > 0 || unusedTokens.length > 3) {
+      const firstToken = unusedTokens[0]
+        ? declaredTokens.get(unusedTokens[0])
+        : declaredTokens.get(duplicateTokenGroups[0][1][0]);
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Tokens',
+        ...tokenMeta,
+        confidence: 'needs review',
+        checkSource: 'deterministic',
+        description: `Found ${duplicateTokenGroups.length} duplicate token value group(s) and ${unusedTokens.length} unreferenced CSS custom propert${unusedTokens.length === 1 ? 'y' : 'ies'}.`,
+        evidenceFile: firstToken?.file || '',
+        evidenceLine: firstToken?.line || 1,
+        evidenceExcerpt: [
+          duplicateTokenGroups.length > 0 ? `Duplicates: ${duplicateTokenGroups.slice(0, 3).map(([v, n]) => `${n.join('=')}: ${v}`).join('; ')}` : '',
+          unusedTokens.length > 0 ? `Unused: ${unusedTokens.slice(0, 6).join(', ')}` : '',
+        ].filter(Boolean).join(' | ').slice(0, 260),
+        affectedComponent: 'Design Tokens',
+        expectedResult: 'Tokens are uniquely named and actively consumed via var(--token) (DEFAULT).',
+        observedResult: `${duplicateTokenGroups.length} duplicate group(s), ${unusedTokens.length} unused token(s).`,
+        recommendedCorrection: 'Alias redundant tokens intentionally or remove unused custom properties from the stylesheet.',
+        mustNotBreak: 'Do not remove CSS variables that may be referenced by third-party components or inline JS.',
+        verificationStatus: 'Needs review',
+      });
+    } else if (declaredTokens.size > 0) {
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Tokens',
+        ...tokenMeta,
+        confidence: 'confirmed',
+        checkSource: 'deterministic',
+        description: `Inspected ${declaredTokens.size} CSS custom property definitions with ${unusedTokens.length} unused and 0 duplicate groups.`,
+        evidenceFile: cssFiles[0]?.path || '',
+        evidenceLine: 1,
+        evidenceExcerpt: Array.from(declaredTokens.keys()).slice(0, 8).join(', '),
+        affectedComponent: 'Design Tokens',
+        expectedResult: 'Clean, consumed design token definitions.',
+        observedResult: `${declaredTokens.size} tokens declared; ${usedTokenNames.size} referenced.`,
+        recommendedCorrection: 'No action required.',
+        mustNotBreak: 'Keep token names consistent.',
+        verificationStatus: 'Passed',
+      });
+    }
   }
 
   // Rule metadata definitions
@@ -1169,13 +1178,14 @@ export function runDeterministicAudit(
       }
     }
 
-    // Generic AI visual & copy tells — report EVERY matching instance across files
+    // Generic AI visual & copy tells — at most 1 per pattern per file, skipping genuine skeleton loading pulses
     if (['tsx', 'jsx', 'css', 'scss', 'html'].includes(file.language)) {
       if (['css', 'scss'].includes(file.language) && (isThirdPartyCssFile(file.path, file.content) || isMinifiedOrBuiltBundle(file.path, file.content))) {
         continue;
       }
-      const aiChecks: Array<{ label: string; regex: RegExp }> = [
-        { label: 'Endless pulse utility (animate-pulse)', regex: /\banimate-pulse\b/g },
+      const isSkeletonContext = /\b(?:skeleton|loading|placeholder|spinner|shimmer)\b/i.test(file.path + ' ' + file.content);
+      const aiChecks: Array<{ label: string; regex: RegExp; skipIfSkeleton?: boolean }> = [
+        { label: 'Endless pulse utility (animate-pulse)', regex: /\banimate-pulse\b/g, skipIfSkeleton: true },
         { label: 'Sparkle icon reference', regex: /\b(?:Sparkles|sparkle|fa-sparkles)\b/g },
         { label: 'Backdrop blur / heavy glassmorphism', regex: /\b(?:backdrop-blur-(?:md|lg|xl|2xl|3xl)|backdrop-filter\s*:\s*blur)/g },
         { label: 'Reflexive default font (Inter / Geist / Space Grotesk)', regex: /['"](?:Inter|Geist|Space Grotesk)['"]/gi },
@@ -1183,8 +1193,9 @@ export function runDeterministicAudit(
         { label: 'Overused copy ("Welcome back!" or "AI-powered")', regex: /\b(?:Welcome back!|AI-powered)\b/gi },
       ];
       for (const check of aiChecks) {
-        let hit: RegExpExecArray | null;
-        while ((hit = check.regex.exec(file.content)) !== null) {
+        if (check.skipIfSkeleton && isSkeletonContext) continue;
+        const hit = check.regex.exec(file.content);
+        if (hit) {
           const line = lineNumberAt(file.content, hit.index);
           findings.push({
             findingCode: nextCode(),
@@ -1192,14 +1203,14 @@ export function runDeterministicAudit(
             ...genericAiMeta,
             confidence: 'needs review',
             checkSource: 'deterministic',
-            description: `Potential generic AI pattern: ${check.label}. Evaluate whether this is an intentional brand choice.`,
+            description: `Potential generic AI pattern: ${check.label}. Keep it if it fits your brand; swap it if it feels templated.`,
             evidenceFile: file.path,
             evidenceLine: line,
             evidenceExcerpt: excerptAt(file.content, line),
             affectedComponent: componentNameFromPath(file.path),
-            expectedResult: 'Avoid unexamined generic AI styling, copy, and icon defaults unless deliberately justified by brand direction (DEFAULT).',
+            expectedResult: 'Use intentional brand choices instead of templated styling defaults (DEFAULT).',
             observedResult: check.label,
-            recommendedCorrection: 'Review this occurrence against your intended design direction and replace reflexive defaults with deliberate choices.',
+            recommendedCorrection: 'Keep if intentional, or swap for a quieter surface or custom brand treatment.',
             mustNotBreak: 'Do not alter intentional brand identity or functional loading states.',
             verificationStatus: 'Needs review',
           });
@@ -1328,103 +1339,110 @@ export function runDeterministicAudit(
       }
     }
 
-    // 4. Clickable non-semantic div/span — read FULL element & children!
-    const hasEscape = fileHandlesEscapeKey(content);
-    const divAndSpanElements = findTagElements(content, ['div', 'span']);
-    for (const el of divAndSpanElements) {
-      if (!/\bonClick\s*=/.test(el.attrs)) continue;
-      const line = lineNumberAt(content, el.openStart);
+    // 4. Clickable non-semantic div/span & backdrop-escape (ONLY when explicitly requested by an assigned Design Bible rule)
+    const runBackdropEscapeCheck = isCustomCheckEnabled(assignedRules, 'backdrop-escape');
+    const runSemanticHtmlCheck = isCustomCheckEnabled(assignedRules, 'incorrect-semantic-html');
+    if (runBackdropEscapeCheck || runSemanticHtmlCheck) {
+      const hasEscape = fileHandlesEscapeKey(content);
+      const divAndSpanElements = findTagElements(content, ['div', 'span']);
+      for (const el of divAndSpanElements) {
+        if (!/\bonClick\s*=/.test(el.attrs)) continue;
+        const line = lineNumberAt(content, el.openStart);
 
-      // Case A: Click-outside backdrop / overlay scrim
-      if (isClickOutsideBackdrop(el.attrs, el.innerContent)) {
-        backdropCount += 1;
-        if (!hasEscape) {
+        // Case A: Click-outside backdrop / overlay scrim
+        if (isClickOutsideBackdrop(el.attrs, el.innerContent)) {
+          if (!runBackdropEscapeCheck) continue;
+          backdropCount += 1;
+          if (!hasEscape) {
+            clickableIssueCount += 1;
+            findings.push({
+              findingCode: nextCode(),
+              category: 'Accessibility',
+              ...backdropMeta,
+              confidence: 'confirmed',
+              checkSource: 'deterministic',
+              description: `Click-outside backdrop <${el.tagName}> dismisses on pointer click, but no Escape key handler was found in ${file.path}. Do not convert a backdrop into a focusable <button>.`,
+              evidenceFile: file.path,
+              evidenceLine: line,
+              evidenceExcerpt: el.openTag.slice(0, 240),
+              affectedComponent: componentNameFromPath(file.path),
+              expectedResult: 'Keep click-outside backdrop non-focusable (not in tab order) and support closing the overlay with the Escape key.',
+              observedResult: 'No Escape keydown/keyup handler detected in this file.',
+              recommendedCorrection: 'Keep the backdrop as a non-focusable element (with aria-hidden="true") and add a keydown listener that closes the overlay when event.key === "Escape".',
+              mustNotBreak: 'Preserve pointer click-outside dismissal, overlay z-index/positioning, and avoid placing the backdrop in the keyboard tab order.',
+              verificationStatus: 'Failed',
+            });
+          } else {
+            findings.push({
+              findingCode: nextCode(),
+              category: 'Accessibility',
+              ...backdropMeta,
+              confidence: 'confirmed',
+              checkSource: 'deterministic',
+              description: `Click-outside backdrop <${el.tagName}> is kept non-focusable and an Escape key handler is present in ${file.path}.`,
+              evidenceFile: file.path,
+              evidenceLine: line,
+              evidenceExcerpt: el.openTag.slice(0, 240),
+              affectedComponent: componentNameFromPath(file.path),
+              expectedResult: 'Backdrop remains non-focusable while keyboard users can dismiss via Escape.',
+              observedResult: 'Escape key handler detected in file; backdrop not flagged for conversion to <button>.',
+              recommendedCorrection: 'No action required. Ensure focus returns to the trigger element when dismissed.',
+              mustNotBreak: 'Do not convert this backdrop into a focusable <button>.',
+              verificationStatus: 'Passed',
+            });
+          }
+          continue;
+        }
+
+        if (!runSemanticHtmlCheck) continue;
+
+        // Case B: Already has role + keyboard handler (unless it nests interactive descendants!)
+        const hasRole = /\brole\s*=/.test(el.attrs);
+        const hasKeyHandler = /\bonKey(?:Down|Up|Press)\s*=/.test(el.attrs);
+        const nestedInteractive = hasInteractiveDescendant(el.innerContent);
+
+        if (nestedInteractive) {
           clickableIssueCount += 1;
           findings.push({
             findingCode: nextCode(),
             category: 'Accessibility',
-            ...backdropMeta,
+            ...semanticMeta,
             confidence: 'confirmed',
             checkSource: 'deterministic',
-            description: `Click-outside backdrop <${el.tagName}> dismisses on pointer click, but no Escape key handler was found in ${file.path}. Do not convert a backdrop into a focusable <button>.`,
+            description: `Clickable <${el.tagName}> contains an interactive child (<button>, <a>, or form control). Never wrap the parent in a <button> or add role="button" to the parent because nested interactive controls break HTML semantics and keyboard focus.`,
             evidenceFile: file.path,
             evidenceLine: line,
-            evidenceExcerpt: el.openTag.slice(0, 240),
+            evidenceExcerpt: el.fullElement.replace(/\s+/g, ' ').slice(0, 260),
             affectedComponent: componentNameFromPath(file.path),
-            expectedResult: 'Keep click-outside backdrop non-focusable (not in tab order) and support closing the overlay with the Escape key.',
-            observedResult: 'No Escape keydown/keyup handler detected in this file.',
-            recommendedCorrection: 'Keep the backdrop as a non-focusable element (with aria-hidden="true") and add a keydown listener that closes the overlay when event.key === "Escape".',
-            mustNotBreak: 'Preserve pointer click-outside dismissal, overlay z-index/positioning, and avoid placing the backdrop in the keyboard tab order.',
+            expectedResult: 'Use sibling interactive controls inside a non-interactive container instead of nesting a <button>/<a> inside another clickable element.',
+            observedResult: `Clickable <${el.tagName}> encloses interactive descendant element(s).`,
+            recommendedCorrection: 'Remove onClick from the parent container and expose the primary card action and secondary button/link as sibling controls (e.g., a sibling <button> or stretched <a> alongside the action button inside a plain non-interactive container).',
+            mustNotBreak: 'Preserve the inner button/link click handler, keyboard focusability, and prevent accidental double-firing or blocked clicks.',
             verificationStatus: 'Failed',
           });
-        } else {
+          continue;
+        }
+
+        if (!hasRole || !hasKeyHandler) {
+          clickableIssueCount += 1;
           findings.push({
             findingCode: nextCode(),
             category: 'Accessibility',
-            ...backdropMeta,
+            ...semanticMeta,
             confidence: 'confirmed',
             checkSource: 'deterministic',
-            description: `Click-outside backdrop <${el.tagName}> is kept non-focusable and an Escape key handler is present in ${file.path}.`,
+            description: `Non-semantic <${el.tagName}> handles click events without proper role and keyboard handler, and contains no interactive child elements.`,
             evidenceFile: file.path,
             evidenceLine: line,
             evidenceExcerpt: el.openTag.slice(0, 240),
             affectedComponent: componentNameFromPath(file.path),
-            expectedResult: 'Backdrop remains non-focusable while keyboard users can dismiss via Escape.',
-            observedResult: 'Escape key handler detected in file; backdrop not flagged for conversion to <button>.',
-            recommendedCorrection: 'No action required. Ensure focus returns to the trigger element when dismissed.',
-            mustNotBreak: 'Do not convert this backdrop into a focusable <button>.',
-            verificationStatus: 'Passed',
+            expectedResult: 'Use a native <button type="button"> or <a> element, or provide role, tabIndex={0}, and onKeyDown.',
+            observedResult: 'Found onClick on non-interactive element without role/onKeyDown.',
+            recommendedCorrection: 'Replace with a semantic <button type="button"> (or <a> if navigating) for native focus and keyboard activation.',
+            mustNotBreak: 'Preserve the existing onClick handler, visual layout, and disabled/active styling.',
+            verificationStatus: 'Failed',
           });
         }
-        continue;
-      }
-
-      // Case B: Already has role + keyboard handler (unless it nests interactive descendants!)
-      const hasRole = /\brole\s*=/.test(el.attrs);
-      const hasKeyHandler = /\bonKey(?:Down|Up|Press)\s*=/.test(el.attrs);
-      const nestedInteractive = hasInteractiveDescendant(el.innerContent);
-
-      if (nestedInteractive) {
-        clickableIssueCount += 1;
-        findings.push({
-          findingCode: nextCode(),
-          category: 'Accessibility',
-          ...semanticMeta,
-          confidence: 'confirmed',
-          checkSource: 'deterministic',
-          description: `Clickable <${el.tagName}> contains an interactive child (<button>, <a>, or form control). Never wrap the parent in a <button> or add role="button" to the parent because nested interactive controls break HTML semantics and keyboard focus.`,
-          evidenceFile: file.path,
-          evidenceLine: line,
-          evidenceExcerpt: el.fullElement.replace(/\s+/g, ' ').slice(0, 260),
-          affectedComponent: componentNameFromPath(file.path),
-          expectedResult: 'Use sibling interactive controls inside a non-interactive container instead of nesting a <button>/<a> inside another clickable element.',
-          observedResult: `Clickable <${el.tagName}> encloses interactive descendant element(s).`,
-          recommendedCorrection: 'Remove onClick from the parent container and expose the primary card action and secondary button/link as sibling controls (e.g., a sibling <button> or stretched <a> alongside the action button inside a plain non-interactive container).',
-          mustNotBreak: 'Preserve the inner button/link click handler, keyboard focusability, and prevent accidental double-firing or blocked clicks.',
-          verificationStatus: 'Failed',
-        });
-        continue;
-      }
-
-      if (!hasRole || !hasKeyHandler) {
-        clickableIssueCount += 1;
-        findings.push({
-          findingCode: nextCode(),
-          category: 'Accessibility',
-          ...semanticMeta,
-          confidence: 'confirmed',
-          checkSource: 'deterministic',
-          description: `Non-semantic <${el.tagName}> handles click events without proper role and keyboard handler, and contains no interactive child elements.`,
-          evidenceFile: file.path,
-          evidenceLine: line,
-          evidenceExcerpt: el.openTag.slice(0, 240),
-          affectedComponent: componentNameFromPath(file.path),
-          expectedResult: 'Use a native <button type="button"> or <a> element, or provide role, tabIndex={0}, and onKeyDown.',
-          observedResult: 'Found onClick on non-interactive element without role/onKeyDown.',
-          recommendedCorrection: 'Replace with a semantic <button type="button"> (or <a> if navigating) for native focus and keyboard activation.',
-          mustNotBreak: 'Preserve the existing onClick handler, visual layout, and disabled/active styling.',
-          verificationStatus: 'Failed',
-        });
       }
     }
 
@@ -1529,33 +1547,35 @@ export function runDeterministicAudit(
     }
   }
 
-  // Loading & empty states check across code files — report EVERY matching file
-  for (const file of codeFiles) {
-    const doesDataLoad = /\b(?:fetch\s*\(|onSnapshot\s*\(|getDocs\s*\(|axios\.)/.test(file.content);
-    const rendersList = /\.map\s*\(/.test(file.content);
-    if (doesDataLoad && rendersList) {
-      const hasLoading = /\b(?:loading|isLoading|isPending|Skeleton|skeleton)\b/.test(file.content);
-      const hasEmpty = /\b(?:\.length\s*===\s*0|\.length\s*<\s*1|empty|EmptyState|No\s+[a-z]+\s+found)\b/i.test(file.content);
-      if (!hasLoading || !hasEmpty) {
-        const matchIdx = file.content.search(/\b(?:fetch\s*\(|onSnapshot\s*\(|getDocs\s*\(|axios\.)/);
-        const ln = lineNumberAt(file.content, Math.max(0, matchIdx));
-        findings.push({
-          findingCode: nextCode(),
-          category: 'Components',
-          ...stateMeta,
-          confidence: 'needs review',
-          checkSource: 'deterministic',
-          description: `Data-loading file renders mapped collections without explicit ${!hasLoading && !hasEmpty ? 'loading and empty' : !hasLoading ? 'loading' : 'empty'} state handling.`,
-          evidenceFile: file.path,
-          evidenceLine: ln,
-          evidenceExcerpt: excerptAt(file.content, ln),
-          affectedComponent: componentNameFromPath(file.path),
-          expectedResult: 'Every asynchronous list view handles loading, empty, and error states explicitly (DEFAULT).',
-          observedResult: `Missing ${!hasLoading && !hasEmpty ? 'loading & empty' : !hasLoading ? 'loading' : 'empty'} state branch.`,
-          recommendedCorrection: 'Add a skeleton loading state and an explicit empty state with a primary action when collections are empty.',
-          mustNotBreak: 'Keep existing data fetching logic, caching, and successful list rendering intact.',
-          verificationStatus: 'Needs review',
-        });
+  // Loading & empty states check ONLY when explicitly requested by an assigned Design Bible rule (not in Official Bible)
+  if (isCustomCheckEnabled(assignedRules, 'missing-loading-empty-states')) {
+    for (const file of codeFiles) {
+      const doesDataLoad = /\b(?:fetch\s*\(|onSnapshot\s*\(|getDocs\s*\(|axios\.)/.test(file.content);
+      const rendersList = /\.map\s*\(/.test(file.content);
+      if (doesDataLoad && rendersList) {
+        const hasLoading = /\b(?:loading|isLoading|isPending|Skeleton|skeleton)\b/.test(file.content);
+        const hasEmpty = /\b(?:\.length\s*===\s*0|\.length\s*<\s*1|empty|EmptyState|No\s+[a-z]+\s+found)\b/i.test(file.content);
+        if (!hasLoading || !hasEmpty) {
+          const matchIdx = file.content.search(/\b(?:fetch\s*\(|onSnapshot\s*\(|getDocs\s*\(|axios\.)/);
+          const ln = lineNumberAt(file.content, Math.max(0, matchIdx));
+          findings.push({
+            findingCode: nextCode(),
+            category: 'Components',
+            ...stateMeta,
+            confidence: 'needs review',
+            checkSource: 'deterministic',
+            description: `Data-loading file renders mapped collections without explicit ${!hasLoading && !hasEmpty ? 'loading and empty' : !hasLoading ? 'loading' : 'empty'} state handling.`,
+            evidenceFile: file.path,
+            evidenceLine: ln,
+            evidenceExcerpt: excerptAt(file.content, ln),
+            affectedComponent: componentNameFromPath(file.path),
+            expectedResult: 'Every asynchronous list view handles loading, empty, and error states explicitly (DEFAULT).',
+            observedResult: `Missing ${!hasLoading && !hasEmpty ? 'loading & empty' : !hasLoading ? 'loading' : 'empty'} state branch.`,
+            recommendedCorrection: 'Add a skeleton loading state and an explicit empty state with a primary action when collections are empty.',
+            mustNotBreak: 'Keep existing data fetching logic, caching, and successful list rendering intact.',
+            verificationStatus: 'Needs review',
+          });
+        }
       }
     }
   }
@@ -1601,7 +1621,12 @@ export function runDeterministicAudit(
     });
   }
 
-  if (clickableIssueCount === 0 && backdropCount === 0 && markupFiles.length > 0) {
+  if (
+    isCustomCheckEnabled(assignedRules, 'incorrect-semantic-html') &&
+    clickableIssueCount === 0 &&
+    backdropCount === 0 &&
+    markupFiles.length > 0
+  ) {
     findings.push({
       findingCode: nextCode(),
       category: 'Accessibility',
@@ -1659,7 +1684,8 @@ export function runDeterministicAudit(
     });
   }
 
-  if (markupFiles.length > 0 || cssFiles.length > 0) {
+  // Responsive breakpoint check ONLY when explicitly requested by an assigned Design Bible rule (not in Official Bible)
+  if (isCustomCheckEnabled(assignedRules, 'missing-responsive-breakpoints') && (markupFiles.length > 0 || cssFiles.length > 0)) {
     if (!hasResponsiveSyntax) {
       findings.push({
         findingCode: nextCode(),
@@ -1751,31 +1777,188 @@ export function runDeterministicAudit(
     verificationStatus: 'Unable to verify',
   });
 
-  // Include subjective/visual assigned rules honestly
-  for (const rule of assignedRules) {
-    if (rule.status !== 'active') continue;
-    if (rule.checkType === 'deterministic' && rule.automatedCheckId) continue;
-    findings.push({
-      findingCode: nextCode(),
-      category: rule.category,
-      ruleId: rule.id,
-      ruleTitle: rule.title,
-      severity: rule.severity,
-      confidence: 'needs review',
-      classification: rule.checkType === 'subjective' && rule.classification === 'REQUIRED' ? 'DEFAULT' : rule.classification,
-      checkSource: rule.checkType === 'visual' ? 'visual' : 'ai',
-      description: `This rule requires ${rule.checkType === 'visual' ? 'rendered visual inspection' : 'contextual subjective interpretation'} and cannot be verified deterministically from source code alone.`,
-      evidenceFile: '',
-      evidenceLine: 0,
-      evidenceExcerpt: (rule.originalWording || '').slice(0, 260),
-      affectedComponent: 'Assigned Design Bible',
-      expectedResult: (rule.description || '').slice(0, 260),
-      observedResult: 'Pending contextual review.',
-      recommendedCorrection: 'Use on-demand AI evaluation or run isolated browser screenshot inspection to review this rule.',
-      mustNotBreak: 'Respect explicit brand and product requirements.',
-      verificationStatus: rule.checkType === 'visual' ? 'Unable to verify' : 'Needs review',
-    });
+  // Official Design Bible Section 6 checks ONLY (removed hardcoded unrequested bouncy/copy-icon/dialog suggestions).
+
+  // 1. Shared button loading/copied state across sibling controls (Section 6: Isolated button feedback)
+  const sharedButtonMeta = getRuleMeta(
+    assignedRules,
+    'shared-button-feedback',
+    'Isolate pressed, loading, and copied state per button',
+    'DEFAULT',
+    'medium',
+  );
+  for (const file of markupFiles) {
+    const btns = findTagElements(file.content, ['button', 'Button']);
+    if (btns.length < 2) continue;
+
+    // Collect shared simple busy identifiers bound to loading={ident} / isLoading={ident} / disabled={busyIdent}
+    const busyCounts = new Map<string, { count: number; loadingHit: boolean; firstBtn: ParsedElement }>();
+    const copyKeyCounts = new Map<string, { count: number; firstBtn: ParsedElement }>();
+    const bareCopiedButtons: ParsedElement[] = [];
+
+    for (const btn of btns) {
+      const loadingMatch = btn.attrs.match(/\b(?:loading|isLoading)\s*=\s*\{\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\}/);
+      if (loadingMatch) {
+        const ident = loadingMatch[1];
+        const prev = busyCounts.get(ident);
+        if (prev) {
+          prev.count += 1;
+          prev.loadingHit = true;
+        } else {
+          busyCounts.set(ident, { count: 1, loadingHit: true, firstBtn: btn });
+        }
+      }
+      const disabledMatch = btn.attrs.match(/\bdisabled\s*=\s*\{\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\}/);
+      if (disabledMatch && /(?:busy|loading|pending|running|submitting|saving|verify)/i.test(disabledMatch[1])) {
+        const ident = disabledMatch[1];
+        const prev = busyCounts.get(ident);
+        if (prev) {
+          prev.count += 1;
+        } else {
+          busyCounts.set(ident, { count: 1, loadingHit: false, firstBtn: btn });
+        }
+      }
+
+      const keyMatch = btn.fullElement.match(/\bcopiedKey\s*===\s*['"]([^'"]+)['"]/);
+      if (keyMatch) {
+        const keyLit = keyMatch[1];
+        const prev = copyKeyCounts.get(keyLit);
+        if (prev) prev.count += 1;
+        else copyKeyCounts.set(keyLit, { count: 1, firstBtn: btn });
+      } else if (/\bcopied\s*\?\s*['"][^'"]+['"]/.test(btn.fullElement)) {
+        bareCopiedButtons.push(btn);
+      }
+    }
+
+    let emittedSharedForFile = false;
+    for (const [ident, info] of busyCounts.entries()) {
+      if (info.loadingHit && info.count >= 2) {
+        const line = lineNumberAt(file.content, info.firstBtn.openStart);
+        findings.push({
+          findingCode: nextCode(),
+          category: 'Motion & Polish',
+          ...sharedButtonMeta,
+          ruleTitle: `Isolate "${ident}" state per button instead of sharing it`,
+          confidence: 'confirmed',
+          checkSource: 'deterministic',
+          description: `Multiple sibling buttons in ${file.path} bind to the same \`${ident}\` boolean (${info.count} controls), so pressing one button causes unpressed buttons to spin or disable together.`,
+          evidenceFile: file.path,
+          evidenceLine: line,
+          evidenceExcerpt: info.firstBtn.openTag.slice(0, 240),
+          affectedComponent: componentNameFromPath(file.path),
+          expectedResult: 'Each button binds to its own scoped key (e.g., busyKey === "action-id") so only the pressed button reacts.',
+          observedResult: `${info.count} sibling buttons share \`${ident}\`.`,
+          recommendedCorrection: `Replace boolean \`${ident}\` with a keyed string state (e.g. \`useState<string | null>(null)\` and \`loading={busyKey === 'action'}\`) so only the clicked button updates.`,
+          mustNotBreak: 'Prevent accidental double-submission inside click handlers without changing sibling button visuals.',
+          verificationStatus: 'Needs review',
+        });
+        emittedSharedForFile = true;
+        break;
+      }
+    }
+
+    if (!emittedSharedForFile) {
+      for (const [keyLit, info] of copyKeyCounts.entries()) {
+        if (info.count >= 2) {
+          const line = lineNumberAt(file.content, info.firstBtn.openStart);
+          findings.push({
+            findingCode: nextCode(),
+            category: 'Motion & Polish',
+            ...sharedButtonMeta,
+            ruleTitle: `Scope copy state key "${keyLit}" per button`,
+            confidence: 'confirmed',
+            checkSource: 'deterministic',
+            description: `${info.count} sibling buttons in ${file.path} reuse the identical \`copiedKey === '${keyLit}'\` check, making other Copy buttons animate when only one is pressed.`,
+            evidenceFile: file.path,
+            evidenceLine: line,
+            evidenceExcerpt: info.firstBtn.openTag.slice(0, 240),
+            affectedComponent: componentNameFromPath(file.path),
+            expectedResult: 'Each Copy button checks its own distinct key.',
+            observedResult: `Shared literal key '${keyLit}' across ${info.count} buttons.`,
+            recommendedCorrection: `Give each Copy button a distinct slot key (e.g., '${keyLit}-header', '${keyLit}-footer') so only the pressed button shows confirmation.`,
+            mustNotBreak: 'Keep clipboard write behavior and confirmation label timing intact.',
+            verificationStatus: 'Needs review',
+          });
+          emittedSharedForFile = true;
+          break;
+        }
+      }
+    }
+
+    if (!emittedSharedForFile && bareCopiedButtons.length >= 2) {
+      const firstBtn = bareCopiedButtons[0];
+      const line = lineNumberAt(file.content, firstBtn.openStart);
+      findings.push({
+        findingCode: nextCode(),
+        category: 'Motion & Polish',
+        ...sharedButtonMeta,
+        ruleTitle: 'Scope copied feedback per button instead of sharing one boolean',
+        confidence: 'needs review',
+        checkSource: 'deterministic',
+        description: `${bareCopiedButtons.length} buttons in ${file.path} depend on a single \`copied\` boolean, so pressing one triggers copied feedback on the others.`,
+        evidenceFile: file.path,
+        evidenceLine: line,
+        evidenceExcerpt: firstBtn.openTag.slice(0, 240),
+        affectedComponent: componentNameFromPath(file.path),
+        expectedResult: 'Each copy button tracks its own identifier.',
+        observedResult: `${bareCopiedButtons.length} buttons read the same \`copied\` flag.`,
+        recommendedCorrection: 'Track `copiedKey: string | null` and compare each button against its own unique id.',
+        mustNotBreak: 'Preserve clipboard copy feedback and icon transition timing.',
+        verificationStatus: 'Needs review',
+      });
+    }
   }
+
+  // 5. Floating menus, selects, and popovers missing origin-aware animation
+  const menuOriginMeta = getRuleMeta(
+    assignedRules,
+    'menu-transform-origin',
+    'Make dropdowns, selects, and popovers origin-aware',
+    'DEFAULT',
+    'low',
+  );
+  const cssHasMenuOrigin = cssFiles.some((f) =>
+    /(?:transform-origin|--radix-[a-z-]+transform-origin|du-menu|origin-\[var\()/i.test(f.content),
+  );
+  const menuTagRe =
+    /<(SelectPrimitive\.Content|DropdownPrimitive\.Content|DropdownMenuPrimitive\.Content|DropdownMenuContent|PopoverPrimitive\.Content|PopoverContent|ContextMenuContent|MenubarContent|MenuItems|Menu\.Items)(?=[\s/>])/g;
+  for (const file of markupFiles) {
+    let m: RegExpExecArray | null;
+    menuTagRe.lastIndex = 0;
+    while ((m = menuTagRe.exec(file.content)) !== null) {
+      const compName = m[1];
+      const openEnd = readOpeningTagEnd(file.content, m.index + m[0].length);
+      if (!openEnd) continue;
+      const openTag = file.content.slice(m.index, openEnd.endIdx + 1);
+      const hasInlineOrigin = /(?:transformOrigin|transform-origin|--radix-[a-z-]+transform-origin|origin-\[var\()/i.test(openTag);
+      const hasOriginClass = /\b(?:du-menu|origin-top|origin-bottom|origin-left|origin-right|origin-\[)/.test(openTag);
+      if (!hasInlineOrigin && !(hasOriginClass && cssHasMenuOrigin)) {
+        const line = lineNumberAt(file.content, m.index);
+        findings.push({
+          findingCode: nextCode(),
+          category: 'Motion & Polish',
+          ...menuOriginMeta,
+          ruleTitle: `Make ${compName} open from its trigger origin`,
+          confidence: 'confirmed',
+          checkSource: 'deterministic',
+          description: `${compName} in ${file.path} renders without a trigger transform-origin or side-aware entrance curve, so menus appear detached instead of growing from the pressed button.`,
+          evidenceFile: file.path,
+          evidenceLine: line,
+          evidenceExcerpt: openTag.slice(0, 240),
+          affectedComponent: componentNameFromPath(file.path),
+          expectedResult: 'Menus anchor transform-origin to the trigger edge (e.g., var(--radix-*-content-transform-origin)) and ease in along data-side.',
+          observedResult: `No transformOrigin or origin-aware menu animation detected on ${compName}.`,
+          recommendedCorrection: `Set \`style={{ transformOrigin: 'var(--radix-*-content-transform-origin)' }}\` and pair with a short scale + directional \`[data-side]\` entrance animation (honoring prefers-reduced-motion).`,
+          mustNotBreak: 'Keep collision flipping, portal layering, keyboard navigation, and focus trapping working.',
+          verificationStatus: 'Needs review',
+        });
+        break;
+      }
+    }
+  }
+
+  // Note: Never dump un-evidenced subjective/screen-pattern Design Bible rules as forced "Suggestions".
+  // Specific custom Bible checks stay summarized in Standards and available on demand via AI evaluation.
 
   // Tally exact counts
   const counts = {
@@ -1793,6 +1976,9 @@ export function runDeterministicAudit(
   };
 
   for (const f of findings) {
+    if (f.evidenceExcerpt) {
+      f.evidenceExcerpt = redactSecrets(f.evidenceExcerpt);
+    }
     if (f.verificationStatus === 'Passed') counts.passed += 1;
     else if (f.verificationStatus === 'Failed') counts.failed += 1;
     else if (f.verificationStatus === 'Needs review') counts.needsReview += 1;
@@ -1827,5 +2013,7 @@ export function runDeterministicAudit(
       uniqueRadiusValues: radiusValues.size,
       offGridSpacingCount: offGridSpacing.length,
     },
+    ruleCoverage:
+      assignedRules.length > 0 ? buildRuleCoverageSummary(assignedRules, findings) : undefined,
   };
 }

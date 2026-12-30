@@ -1,3 +1,5 @@
+import type { RuleCheckMode, RuleCoverageSummary } from '../shared/ruleCoverage.ts';
+
 export type RuleClassification = 'REQUIRED' | 'DEFAULT' | 'OPTIONAL';
 export type RuleSeverity = 'critical' | 'high' | 'medium' | 'low';
 export type CheckType = 'deterministic' | 'visual' | 'subjective';
@@ -27,6 +29,7 @@ export interface ParsedRule {
   classification: RuleClassification;
   severity: RuleSeverity;
   checkType: CheckType;
+  checkMode?: RuleCheckMode;
   automatedCheckId: string;
   conflictNote: string;
   duplicateOfKey: string;
@@ -98,4 +101,5 @@ export interface AuditRunResult {
     uniqueRadiusValues: number;
     offGridSpacingCount: number;
   };
+  ruleCoverage?: RuleCoverageSummary;
 }

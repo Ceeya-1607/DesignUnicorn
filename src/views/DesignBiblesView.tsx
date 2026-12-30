@@ -16,6 +16,7 @@ import {
   Textarea,
 } from '../components/ui';
 import { Icon } from '../components/Icon';
+import { CHECK_MODE_LABELS, classifyRuleCheckMode } from '../../shared/ruleCoverage';
 import type {
   DesignBibleRecord,
   DesignRuleRecord,
@@ -30,6 +31,7 @@ interface DesignBiblesViewProps {
   rules: DesignRuleRecord[];
   rulesLoading: boolean;
   aiConfigured: boolean;
+  aiUnavailableReason?: string;
   onSelectBible: (bibleId: string | null) => void;
   onCreateBible: (payload: {
     name: string;
@@ -69,6 +71,7 @@ export function DesignBiblesView({
   rules,
   rulesLoading,
   aiConfigured,
+  aiUnavailableReason,
   onSelectBible,
   onCreateBible,
   onDeleteBible,
@@ -89,7 +92,13 @@ export function DesignBiblesView({
   const [classFilter, setClassFilter] = useState<'ALL' | RuleClassification>('ALL');
   const [search, setSearch] = useState('');
   const [editingRule, setEditingRule] = useState<DesignRuleRecord | null>(null);
+  const [ruleSaving, setRuleSaving] = useState(false);
+  const [ruleEditError, setRuleEditError] = useState('');
   const [addRuleOpen, setAddRuleOpen] = useState(false);
+  const [ruleAdding, setRuleAdding] = useState(false);
+  const [ruleAddError, setRuleAddError] = useState('');
+  const [deleteBibleOpen, setDeleteBibleOpen] = useState(false);
+  const [deletingBible, setDeletingBible] = useState(false);
   const [aiResult, setAiResult] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState('');
@@ -125,18 +134,24 @@ export function DesignBiblesView({
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     if (file.size > 400_000) {
       setImportError('Document exceeds 400 KB limit.');
       return;
     }
-    const text = await file.text();
-    setRawText(text);
-    setSourceName(file.name);
-    if (!name.trim()) setName(file.name.replace(/\.(md|txt|json)$/i, ''));
-    if (file.name.endsWith('.json')) setSourceType('json');
-    else if (file.name.endsWith('.md')) setSourceType('markdown');
-    else setSourceType('file');
+    try {
+      const text = await file.text();
+      setImportError('');
+      setRawText(text);
+      setSourceName(file.name);
+      if (!name.trim()) setName(file.name.replace(/\.(md|txt|json)$/i, ''));
+      if (file.name.endsWith('.json')) setSourceType('json');
+      else if (file.name.endsWith('.md')) setSourceType('markdown');
+      else setSourceType('file');
+    } catch {
+      setImportError('Could not read the selected file.');
+    }
   };
 
   const handleImportSubmit = async (e: React.FormEvent) => {
@@ -154,7 +169,7 @@ export function DesignBiblesView({
       setRawText('');
       setImportOpen(false);
     } catch (err) {
-      setImportError(err instanceof Error ? err.message : 'Failed to process Design Bible.');
+      setImportError(err instanceof Error ? err.message : 'Failed to process rule set.');
     } finally {
       setImporting(false);
     }
@@ -162,35 +177,51 @@ export function DesignBiblesView({
 
   const handleSaveRuleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingRule || !selectedBible) return;
-    await onUpdateRule(selectedBible.id, editingRule.id, {
-      title: editingRule.title,
-      category: editingRule.category,
-      description: editingRule.description,
-      classification: editingRule.classification,
-      severity: editingRule.severity,
-      checkType: editingRule.checkType,
-      status: editingRule.status,
-    });
-    setEditingRule(null);
+    if (!editingRule || !selectedBible || ruleSaving) return;
+    setRuleEditError('');
+    setRuleSaving(true);
+    try {
+      await onUpdateRule(selectedBible.id, editingRule.id, {
+        title: editingRule.title,
+        category: editingRule.category,
+        description: editingRule.description,
+        classification: editingRule.classification,
+        severity: editingRule.severity,
+        checkType: editingRule.checkType,
+        status: editingRule.status,
+      });
+      setEditingRule(null);
+    } catch (err) {
+      setRuleEditError(err instanceof Error ? err.message : 'Failed to update rule.');
+    } finally {
+      setRuleSaving(false);
+    }
   };
 
   const handleCreateManualRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedBible || !newRuleTitle.trim()) return;
-    await onAddRule(selectedBible.id, {
-      title: newRuleTitle.trim(),
-      category: newRuleCategory.trim() || 'General',
-      description: newRuleDesc.trim(),
-      originalWording: newRuleDesc.trim() || newRuleTitle.trim(),
-      sourceReference: 'Manual entry',
-      classification: newRuleClass,
-      severity: newRuleSev,
-      checkType: newRuleCheck,
-    });
-    setNewRuleTitle('');
-    setNewRuleDesc('');
-    setAddRuleOpen(false);
+    if (!selectedBible || !newRuleTitle.trim() || ruleAdding) return;
+    setRuleAddError('');
+    setRuleAdding(true);
+    try {
+      await onAddRule(selectedBible.id, {
+        title: newRuleTitle.trim(),
+        category: newRuleCategory.trim() || 'General',
+        description: newRuleDesc.trim(),
+        originalWording: newRuleDesc.trim() || newRuleTitle.trim(),
+        sourceReference: 'Manual entry',
+        classification: newRuleClass,
+        severity: newRuleSev,
+        checkType: newRuleCheck,
+      });
+      setNewRuleTitle('');
+      setNewRuleDesc('');
+      setAddRuleOpen(false);
+    } catch (err) {
+      setRuleAddError(err instanceof Error ? err.message : 'Failed to add rule.');
+    } finally {
+      setRuleAdding(false);
+    }
   };
 
   const handleAiInterpret = async () => {
@@ -201,7 +232,7 @@ export function DesignBiblesView({
       const output = await onInterpretWithAi(selectedBible);
       setAiResult(output);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'AI interpretation failed.');
+      setAiError(err instanceof Error ? err.message : 'AI summary failed.');
     } finally {
       setAiLoading(false);
     }
@@ -217,34 +248,29 @@ export function DesignBiblesView({
     return (
       <div className="flex flex-col gap-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 min-w-0">
             <Button variant="subtle" size="sm" icon="arrow-left" onClick={() => onSelectBible(null)}>
-              All Bibles
+              Design rules
             </Button>
-            <h1 className="font-display text-[24px] font-semibold tracking-tight">{selectedBible.name}</h1>
-          </div>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="secondary"
-              icon="cpu"
-              loading={aiLoading}
-              disabled={!aiConfigured}
-              onClick={handleAiInterpret}
+            <h1 className="font-display text-[24px] font-semibold tracking-tight truncate">{selectedBible.name}</h1>
+            <button
+              type="button"
+              onClick={() => setDeleteBibleOpen(true)}
+              aria-label="Delete rule set"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--status-fail-soft)] hover:text-[var(--status-fail)] transition-colors cursor-pointer"
             >
-              AI Interpret
-            </Button>
-            <Button variant="primary" icon="plus" onClick={() => setAddRuleOpen(true)}>
-              Add Rule
-            </Button>
-            <Button
-              variant="danger"
-              icon="trash"
-              onClick={() => void onDeleteBible(selectedBible.id)}
-              aria-label="Delete Design Bible"
-            >
-              Delete
-            </Button>
+              <Icon name="trash" size={16} />
+            </button>
           </div>
+          <Button
+            variant="secondary"
+            icon="cpu"
+            loading={aiLoading}
+            disabled={!aiConfigured}
+            onClick={handleAiInterpret}
+          >
+            Summarize with AI
+          </Button>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 text-[13px] text-[var(--text-secondary)] tabular-nums">
@@ -263,6 +289,10 @@ export function DesignBiblesView({
           ) : null}
         </div>
 
+        {!aiConfigured && aiUnavailableReason ? (
+          <p className="text-[13px] text-[var(--text-muted)]">{aiUnavailableReason}</p>
+        ) : null}
+
         {aiError ? (
           <div className="rounded-[var(--radius-md)] bg-[var(--status-fail-soft)] px-4 py-3 text-[13px] text-[var(--status-fail)]">
             {aiError}
@@ -272,7 +302,7 @@ export function DesignBiblesView({
         {aiResult ? (
           <div className="rounded-[var(--radius-lg)] bg-[var(--surface)] p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="font-display text-[15px] font-semibold">AI Interpretation</h2>
+              <h2 className="font-display text-[15px] font-semibold">AI summary</h2>
               <Button variant="subtle" size="sm" onClick={() => setAiResult('')}>
                 Dismiss
               </Button>
@@ -285,9 +315,9 @@ export function DesignBiblesView({
 
         <Tabs defaultValue="rules">
           <TabsList>
-            <TabsTrigger value="rules">Extracted Rules ({rules.length})</TabsTrigger>
+            <TabsTrigger value="rules">Rules ({rules.length})</TabsTrigger>
             <TabsTrigger value="conflicts">Conflicts ({conflictRules.length})</TabsTrigger>
-            <TabsTrigger value="source">Original Document</TabsTrigger>
+            <TabsTrigger value="source">Source text</TabsTrigger>
           </TabsList>
 
           <TabsContent value="rules" className="mt-4 flex flex-col gap-4">
@@ -308,15 +338,20 @@ export function DesignBiblesView({
                   </button>
                 ))}
               </div>
-              <div className="relative w-full sm:w-64">
-                <Icon name="search" size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-                <Input
-                  aria-label="Search rules"
-                  placeholder="Search rules"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  className="pl-9"
-                />
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <div className="relative flex-1 sm:w-64">
+                  <Icon name="search" size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <Input
+                    aria-label="Search rules"
+                    placeholder="Search rules"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    className="pl-9"
+                  />
+                </div>
+                <Button variant="primary" size="sm" icon="plus" onClick={() => setAddRuleOpen(true)}>
+                  Add rule
+                </Button>
               </div>
             </div>
 
@@ -348,7 +383,20 @@ export function DesignBiblesView({
                           {rule.ruleKey}
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-medium text-[var(--text-primary)]">{rule.title}</div>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-medium text-[var(--text-primary)]">{rule.title}</span>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${rule.ruleKey}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingRule(rule);
+                              }}
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-muted)] hover:bg-[var(--surface-active)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                            >
+                              <Icon name="pencil" size={14} />
+                            </button>
+                          </div>
                           <div className="mt-0.5 text-[12px] text-[var(--text-muted)] line-clamp-1">
                             {rule.sourceReference}
                             {rule.conflictNote ? ` · ${rule.conflictNote}` : ''}
@@ -356,7 +404,9 @@ export function DesignBiblesView({
                         </td>
                         <td className="px-4 py-3 text-[var(--text-secondary)] whitespace-nowrap">{rule.category}</td>
                         <td className="px-4 py-3"><StatusText status={rule.classification} /></td>
-                        <td className="px-4 py-3 text-[var(--text-secondary)] capitalize whitespace-nowrap">{rule.checkType}</td>
+                        <td className="px-4 py-3 text-[var(--text-secondary)] whitespace-nowrap">
+                          {CHECK_MODE_LABELS[classifyRuleCheckMode(rule)]}
+                        </td>
                         <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <Switch
                             checked={rule.status === 'active'}
@@ -407,13 +457,27 @@ export function DesignBiblesView({
         </Tabs>
 
         {/* Edit Rule Dialog */}
-        <Dialog open={Boolean(editingRule)} onOpenChange={(o) => !o && setEditingRule(null)} title="Review & Edit Rule">
+        <Dialog
+          open={Boolean(editingRule)}
+          onOpenChange={(o) => {
+            if (!o) {
+              setEditingRule(null);
+              setRuleEditError('');
+            }
+          }}
+          title="Review & Edit Rule"
+        >
           {editingRule ? (
             <form onSubmit={handleSaveRuleEdit} className="flex flex-col gap-4">
               <div className="border-b border-[var(--divider)] pb-3 text-[13px] text-[var(--text-secondary)]">
                 <div className="font-mono-code text-[12px] text-[var(--text-muted)]">{editingRule.sourceReference}</div>
                 <div className="mt-1">{editingRule.originalWording}</div>
               </div>
+              {ruleEditError ? (
+                <div className="rounded-[var(--radius-md)] bg-[var(--status-fail-soft)] px-4 py-2.5 text-[13px] text-[var(--status-fail)]">
+                  {ruleEditError}
+                </div>
+              ) : null}
               <Field label="Title">
                 <Input
                   value={editingRule.title}
@@ -473,15 +537,27 @@ export function DesignBiblesView({
               </Field>
               <div className="flex justify-end gap-2">
                 <Button variant="subtle" onClick={() => setEditingRule(null)}>Cancel</Button>
-                <Button variant="primary" type="submit">Save Rule</Button>
+                <Button variant="primary" type="submit" loading={ruleSaving}>Save Rule</Button>
               </div>
             </form>
           ) : null}
         </Dialog>
 
         {/* Add Rule Dialog */}
-        <Dialog open={addRuleOpen} onOpenChange={setAddRuleOpen} title="Add Rule">
+        <Dialog
+          open={addRuleOpen}
+          onOpenChange={(open) => {
+            if (!open) setRuleAddError('');
+            setAddRuleOpen(open);
+          }}
+          title="Add Rule"
+        >
           <form onSubmit={handleCreateManualRule} className="flex flex-col gap-4">
+            {ruleAddError ? (
+              <div className="rounded-[var(--radius-md)] bg-[var(--status-fail-soft)] px-4 py-2.5 text-[13px] text-[var(--status-fail)]">
+                {ruleAddError}
+              </div>
+            ) : null}
             <Field label="Rule Title">
               <Input value={newRuleTitle} onChange={(e) => setNewRuleTitle(e.target.value)} required />
             </Field>
@@ -535,9 +611,46 @@ export function DesignBiblesView({
             </Field>
             <div className="flex justify-end gap-2">
               <Button variant="subtle" onClick={() => setAddRuleOpen(false)}>Cancel</Button>
-              <Button variant="primary" type="submit">Add Rule</Button>
+              <Button variant="primary" type="submit" loading={ruleAdding}>Add Rule</Button>
             </div>
           </form>
+        </Dialog>
+
+        {/* Delete rule set confirmation */}
+        <Dialog
+          open={deleteBibleOpen}
+          onOpenChange={(open) => {
+            if (!open && !deletingBible) setDeleteBibleOpen(false);
+          }}
+          title="Delete rule set?"
+          widthClass="max-w-md"
+        >
+          <div className="flex flex-col gap-4">
+            <p className="text-[15px] text-[var(--text-secondary)]">
+              Delete <strong className="font-semibold text-[var(--text-primary)]">{selectedBible.name}</strong> and all {rules.length} rules?
+            </p>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" disabled={deletingBible} onClick={() => setDeleteBibleOpen(false)}>
+                Cancel
+              </Button>
+              <Button
+                variant="danger"
+                icon="trash"
+                loading={deletingBible}
+                onClick={async () => {
+                  setDeletingBible(true);
+                  try {
+                    await onDeleteBible(selectedBible.id);
+                    setDeleteBibleOpen(false);
+                  } finally {
+                    setDeletingBible(false);
+                  }
+                }}
+              >
+                Delete rule set
+              </Button>
+            </div>
+          </div>
         </Dialog>
       </div>
     );
@@ -546,9 +659,9 @@ export function DesignBiblesView({
   return (
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <h1 className="font-display text-[26px] font-semibold tracking-tight">Design Bibles</h1>
+        <h1 className="font-display text-[26px] font-semibold tracking-tight">Design rules</h1>
         <Button variant="primary" icon="upload" onClick={() => setImportOpen(true)}>
-          Import Bible
+          Import rules
         </Button>
       </div>
 
@@ -556,52 +669,77 @@ export function DesignBiblesView({
         <SkeletonRows count={4} />
       ) : bibles.length === 0 ? (
         <EmptyState
-          title="No Design Bibles imported"
+          title="No design rules yet"
+          description="Load the built-in rule set or import your own markdown, text, or JSON guidelines to audit projects against."
           icon="book-2"
-          actionLabel="Import Design Bible"
+          actionLabel="Import rules"
           onAction={() => setImportOpen(true)}
         />
       ) : (
-        <div className="overflow-x-auto rounded-[var(--radius-lg)] bg-[var(--surface)]">
-          <table className="w-full text-left text-[13px]">
-            <thead className="text-[12px] font-medium text-[var(--text-muted)]">
-              <tr>
-                <th className="px-4 py-3 font-medium">Name</th>
-                <th className="px-4 py-3 font-medium">Source</th>
-                <th className="px-4 py-3 font-medium text-right">Rules</th>
-                <th className="px-4 py-3 font-medium text-right">Conflicts</th>
-                <th className="px-4 py-3 font-medium text-right">Open</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[var(--divider)]">
-              {bibles.map((bible) => (
-                <tr
-                  key={bible.id}
-                  onClick={() => onSelectBible(bible.id)}
-                  className="h-12 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                >
-                  <td className="px-4">
-                    <div className="font-medium text-[var(--text-primary)]">{bible.name}</div>
-                    {bible.description ? (
-                      <div className="max-w-sm truncate text-[12px] text-[var(--text-muted)]">{bible.description}</div>
-                    ) : null}
-                  </td>
-                  <td className="px-4 text-[var(--text-secondary)]">{bible.sourceName}</td>
-                  <td className="px-4 text-right font-mono-code text-[var(--text-primary)]">{bible.ruleCount}</td>
-                  <td className={`px-4 text-right font-mono-code ${bible.conflictCount > 0 ? 'text-[var(--status-warn)]' : 'text-[var(--text-muted)]'}`}>
-                    {bible.conflictCount}
-                  </td>
-                  <td className="px-4 text-right">
-                    <Icon name="chevron-right" size={16} className="inline text-[var(--text-muted)]" />
-                  </td>
+        <>
+          <div className="lg:hidden rounded-[var(--radius-xl)] bg-[var(--surface)] divide-y divide-[var(--divider)] overflow-hidden">
+            {bibles.map((bible) => (
+              <button
+                key={bible.id}
+                type="button"
+                onClick={() => onSelectBible(bible.id)}
+                className="flex min-h-16 w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-[var(--surface-subtle)] cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="text-[16px] font-semibold text-[var(--text-primary)] truncate">
+                    {bible.name}
+                  </div>
+                  <div className="mt-0.5 text-[13px] text-[var(--text-muted)] tabular-nums truncate">
+                    {bible.ruleCount} rules
+                    {bible.conflictCount > 0 ? ` · ${bible.conflictCount} conflicts` : ''}
+                  </div>
+                </div>
+                <Icon name="chevron-right" size={17} className="shrink-0 text-[var(--text-muted)]" />
+              </button>
+            ))}
+          </div>
+
+          <div className="hidden lg:block overflow-x-auto rounded-[var(--radius-xl)] bg-[var(--surface)]">
+            <table className="w-full text-left text-[14px]">
+              <thead className="text-[12px] font-medium text-[var(--text-muted)]">
+                <tr>
+                  <th className="px-5 py-3.5 font-medium">Name</th>
+                  <th className="px-4 py-3.5 font-medium">Source</th>
+                  <th className="px-4 py-3.5 font-medium text-right">Rules</th>
+                  <th className="px-4 py-3.5 font-medium text-right">Conflicts</th>
+                  <th className="px-5 py-3.5 font-medium text-right">Open</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody className="divide-y divide-[var(--divider)]">
+                {bibles.map((bible) => (
+                  <tr
+                    key={bible.id}
+                    onClick={() => onSelectBible(bible.id)}
+                    className="h-14 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    <td className="px-5">
+                      <div className="font-medium text-[var(--text-primary)]">{bible.name}</div>
+                      {bible.description ? (
+                        <div className="max-w-sm truncate text-[12px] text-[var(--text-muted)]">{bible.description}</div>
+                      ) : null}
+                    </td>
+                    <td className="px-4 text-[var(--text-secondary)]">{bible.sourceName}</td>
+                    <td className="px-4 text-right font-mono-code text-[var(--text-primary)]">{bible.ruleCount}</td>
+                    <td className={`px-4 text-right font-mono-code ${bible.conflictCount > 0 ? 'text-[var(--status-warn)]' : 'text-[var(--text-muted)]'}`}>
+                      {bible.conflictCount}
+                    </td>
+                    <td className="px-5 text-right">
+                      <Icon name="chevron-right" size={16} className="inline text-[var(--text-muted)]" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
 
-      <Dialog open={importOpen} onOpenChange={setImportOpen} title="Import Design Bible" widthClass="max-w-2xl">
+      <Dialog open={importOpen} onOpenChange={setImportOpen} title="Import rule set" widthClass="max-w-2xl">
         <form onSubmit={handleImportSubmit} className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center gap-2">
             <input
@@ -621,25 +759,25 @@ export function DesignBiblesView({
                 try {
                   const res = await fetch('/api/bible/official');
                   const data = await res.json();
-                  if (!res.ok) throw new Error(data.error || 'Could not load official Design Bible.');
+                  if (!res.ok) throw new Error(data.error || 'Could not load built-in rules.');
                   setName(data.title);
-                  setDescription('Official DesignUnicorn UI/UX reference (REQUIRED, DEFAULT, UX Laws, and Screen Patterns).');
+                  setDescription('Built-in DesignUnicorn UI/UX rule set (required rules, defaults, UX laws, and screen patterns).');
                   setSourceType('markdown');
                   setSourceName(data.sourceName);
                   setRawText(data.rawText);
                 } catch {
-                  setImportError('Failed to load the official DesignUnicorn Design Bible.');
+                  setImportError('Failed to load the built-in DesignUnicorn rules.');
                 }
               }}
             >
-              Load DesignUnicorn Bible
+              Load built-in rules
             </Button>
           </div>
 
           <Field label="Name" htmlFor="bible-name" error={importError}>
             <Input
               id="bible-name"
-              placeholder="Brand & Accessibility Standards"
+              placeholder="Brand & Accessibility Rules"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required

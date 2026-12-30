@@ -1,4 +1,16 @@
 import { unzip } from 'fflate';
+import { redactSecrets } from '../../shared/secretRedaction';
+import {
+  inspectZipCentralDirectory,
+  isUnsafeArchivePath,
+  MAX_ENTRY_UNPACKED_BYTES,
+  MAX_FILE_CHARS,
+  MAX_SOURCE_FILES,
+  MAX_TOTAL_CHARS,
+  MAX_UNPACKED_BYTES,
+  MAX_ZIP_BYTES,
+  ZipSecurityError,
+} from '../../shared/zipSafety';
 
 export interface ExtractedSourceFile {
   path: string;
@@ -13,6 +25,7 @@ export interface ZipExtractionResult {
   skippedCount: number;
   totalBytes: number;
   warnings: string[];
+  archiveDateMs?: number;
 }
 
 const ALLOWED_EXTENSIONS = new Set([
@@ -34,11 +47,9 @@ const HASHED_BUNDLE_PATTERN = /(?:^|\/)(?:assets|static\/css|static\/js|_next\/s
 const THIRD_PARTY_CSS_PATTERN =
   /(?:^|\/)(?:normalize|reset|bootstrap|tailwind|fontawesome|font-awesome|animate|bulma|foundation|materialize|semantic|swiper|slick|leaflet|prism|highlight|katex|quill|flatpickr|select2|datatables|jquery|primeng|vuetify|antd|mui|ionicons|remixicon)(?:[.\-_][^/]*)?\.css$/i;
 
-const MAX_CLIENT_ZIP_BYTES = 60 * 1024 * 1024;
-const MAX_SERVER_RAW_BYTES = 15 * 1024 * 1024;
-const MAX_FILES = 120;
-const MAX_FILE_CHARS = 110_000;
-const MAX_TOTAL_CHARS = 2_500_000;
+const MAX_CLIENT_ZIP_BYTES = MAX_ZIP_BYTES;
+const MAX_SERVER_RAW_BYTES = MAX_ZIP_BYTES;
+const MAX_FILES = MAX_SOURCE_FILES;
 
 function detectLanguage(filePath: string): string {
   const lower = filePath.toLowerCase();
@@ -66,10 +77,8 @@ function getExtension(filePath: string): string {
 }
 
 function sanitizeArchivePath(rawPath: string): string | null {
-  if (!rawPath || rawPath.includes('\0')) return null;
+  if (!rawPath || isUnsafeArchivePath(rawPath)) return null;
   const normalized = rawPath.replace(/\\/g, '/').replace(/^\/+/, '');
-  if (normalized.startsWith('../') || normalized.includes('/../') || normalized === '..') return null;
-  if (/^[a-zA-Z]:/.test(normalized)) return null;
   const segments = normalized.split('/').filter(Boolean);
   if (segments.length === 0) return null;
   for (const seg of segments) {
@@ -112,11 +121,20 @@ function isCandidateSourcePath(rawPath: string): string | null {
   return safePath;
 }
 
+function makeAbortError(): Error {
+  return new DOMException('Upload cancelled.', 'AbortError');
+}
+
 function extractViaServerRaw(
   file: File,
   onProgress?: (pct: number, stage: string) => void,
+  signal?: AbortSignal,
 ): Promise<ZipExtractionResult> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(makeAbortError());
+      return;
+    }
     if (file.size > MAX_SERVER_RAW_BYTES) {
       reject(new Error(`Server fallback limit is ${MAX_SERVER_RAW_BYTES / (1024 * 1024)} MB.`));
       return;
@@ -125,6 +143,10 @@ function extractViaServerRaw(
     xhr.open('POST', '/api/zip/extract-raw');
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
 
+    const onAbort = () => xhr.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && onProgress) {
         const pct = Math.round((ev.loaded / ev.total) * 45);
@@ -132,10 +154,15 @@ function extractViaServerRaw(
       }
     };
     xhr.onload = () => {
+      cleanup();
       try {
         const data = JSON.parse(xhr.responseText);
         if (xhr.status >= 200 && xhr.status < 300) {
-          resolve(data as ZipExtractionResult);
+          const out = data as ZipExtractionResult;
+          resolve({
+            ...out,
+            archiveDateMs: out.archiveDateMs || (file.lastModified > 0 ? file.lastModified : undefined),
+          });
         } else {
           reject(new Error(data.error || 'ZIP extraction failed.'));
         }
@@ -143,7 +170,14 @@ function extractViaServerRaw(
         reject(new Error('Invalid response from ZIP extractor.'));
       }
     };
-    xhr.onerror = () => reject(new Error('Network error while uploading ZIP.'));
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error('Network error while uploading ZIP.'));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(makeAbortError());
+    };
     xhr.send(file);
   });
 }
@@ -151,7 +185,9 @@ function extractViaServerRaw(
 export async function extractZipFileFast(
   file: File,
   onProgress?: (pct: number, stage: string) => void,
+  signal?: AbortSignal,
 ): Promise<ZipExtractionResult> {
+  if (signal?.aborted) throw makeAbortError();
   if (file.size === 0) {
     throw new Error('Selected ZIP file is empty.');
   }
@@ -161,25 +197,51 @@ export async function extractZipFileFast(
 
   onProgress?.(5, 'Reading ZIP');
   const buf = await file.arrayBuffer();
+  if (signal?.aborted) throw makeAbortError();
   const bytes = new Uint8Array(buf);
+  inspectZipCentralDirectory(bytes);
   onProgress?.(18, 'Scanning files');
 
   let skippedCount = 0;
   let acceptedCount = 0;
+  let filterDeclaredUnpacked = 0;
 
   try {
     const unzipped = await new Promise<Record<string, Uint8Array>>((resolve, reject) => {
-      unzip(
+      if (signal?.aborted) {
+        reject(makeAbortError());
+        return;
+      }
+      const onAbort = () => reject(makeAbortError());
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const task = unzip(
         bytes,
         {
           filter: (entry) => {
+            if (signal?.aborted) return false;
             if (entry.name.endsWith('/')) return false;
+            if (typeof entry.originalSize === 'number') {
+              if (entry.originalSize > MAX_ENTRY_UNPACKED_BYTES) {
+                reject(
+                  new ZipSecurityError(
+                    `ZIP entry "${entry.name}" exceeds the ${MAX_ENTRY_UNPACKED_BYTES / (1024 * 1024)} MB per-file unpacked limit.`,
+                  ),
+                );
+                return false;
+              }
+              filterDeclaredUnpacked += entry.originalSize;
+              if (filterDeclaredUnpacked > MAX_UNPACKED_BYTES) {
+                reject(
+                  new ZipSecurityError(
+                    `ZIP unpacked size exceeds the ${MAX_UNPACKED_BYTES / (1024 * 1024)} MB safety limit.`,
+                  ),
+                );
+                return false;
+              }
+            }
             const safe = isCandidateSourcePath(entry.name);
             if (!safe || acceptedCount >= MAX_FILES) {
-              skippedCount += 1;
-              return false;
-            }
-            if (entry.originalSize > MAX_FILE_CHARS * 4) {
               skippedCount += 1;
               return false;
             }
@@ -188,13 +250,43 @@ export async function extractZipFileFast(
           },
         },
         (err, data) => {
-          if (err) reject(err);
-          else resolve(data);
+          signal?.removeEventListener('abort', onAbort);
+          if (signal?.aborted) {
+            reject(makeAbortError());
+          } else if (err) {
+            reject(err);
+          } else {
+            resolve(data);
+          }
         },
       );
+      if (signal) {
+        signal.addEventListener('abort', () => {
+          try {
+            task();
+          } catch {
+            // ignore terminate error
+          }
+        }, { once: true });
+      }
     });
+    if (signal?.aborted) throw makeAbortError();
 
     const entries = Object.entries(unzipped);
+    let actualTotalUnpacked = 0;
+    for (const [entryName, rawBytes] of entries) {
+      if (rawBytes.byteLength > MAX_ENTRY_UNPACKED_BYTES) {
+        throw new ZipSecurityError(
+          `ZIP entry "${entryName}" exceeds the ${MAX_ENTRY_UNPACKED_BYTES / (1024 * 1024)} MB per-file unpacked limit.`,
+        );
+      }
+      actualTotalUnpacked += rawBytes.byteLength;
+      if (actualTotalUnpacked > MAX_UNPACKED_BYTES) {
+        throw new ZipSecurityError(
+          `ZIP unpacked size exceeds the ${MAX_UNPACKED_BYTES / (1024 * 1024)} MB safety limit.`,
+        );
+      }
+    }
     const decoder = new TextDecoder('utf-8', { fatal: false });
     const gitignoreRules: Array<{ baseDir: string; regex: RegExp; negated: boolean; dirOnly: boolean }> = [];
 
@@ -298,6 +390,7 @@ export async function extractZipFileFast(
     let totalBytes = 0;
 
     for (let i = 0; i < entries.length; i++) {
+      if (signal?.aborted) throw makeAbortError();
       const [rawName, rawBytes] = entries[i];
       const safePath = isCandidateSourcePath(rawName);
       if (!safePath) {
@@ -327,7 +420,7 @@ export async function extractZipFileFast(
         continue;
       }
 
-      let content = decoder.decode(rawBytes);
+      let content = redactSecrets(decoder.decode(rawBytes));
       if (isMinifiedText(safePath, content)) {
         skippedCount += 1;
         continue;
@@ -361,13 +454,25 @@ export async function extractZipFileFast(
       throw new Error('No supported source files were found in the archive.');
     }
 
-    return { files, skippedCount, totalBytes, warnings };
+    return {
+      files,
+      skippedCount,
+      totalBytes,
+      warnings,
+      archiveDateMs: file.lastModified > 0 ? file.lastModified : undefined,
+    };
   } catch (err) {
-    // Only fall back to the server for archive format issues, not empty/no-source errors.
-    const msg = err instanceof Error ? err.message : '';
-    if (msg.includes('No supported web source files') || msg.includes('empty')) {
+    if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw makeAbortError();
+    }
+    if (err instanceof ZipSecurityError) {
       throw err;
     }
-    return extractViaServerRaw(file, onProgress);
+    // Only fall back to the server for archive format issues, not empty/no-source errors.
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('No supported') || msg.includes('empty')) {
+      throw err;
+    }
+    return extractViaServerRaw(file, onProgress, signal);
   }
 }

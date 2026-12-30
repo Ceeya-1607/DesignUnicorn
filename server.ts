@@ -8,8 +8,21 @@ import { execFileSync } from 'child_process';
 import { createServer as createViteServer } from 'vite';
 import { runDeterministicAudit } from './server/analyzer.ts';
 import { parseDesignBible } from './server/bibleParser.ts';
-import { extractZipBuffer, extractZipRawBuffer, fetchGitHubSourceFiles } from './server/zipIngest.ts';
-import { getCacheStats, runOnDemandAiAnalysis, type AiOperation } from './server/aiClient.ts';
+import {
+  extractZipBuffer,
+  extractZipRawBuffer,
+  fetchGitHubRepoFreshness,
+  fetchGitHubSourceFiles,
+  listUserGitHubRepos,
+} from './server/zipIngest.ts';
+import {
+  getCacheStats,
+  listProviderModels,
+  runOnDemandAiAnalysis,
+  sanitizeAiError,
+  testAiProviderConnection,
+  type AiOperation,
+} from './server/aiClient.ts';
 import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
@@ -30,6 +43,8 @@ import {
   OFFICIAL_DESIGN_BIBLE_TITLE,
 } from './server/designBibleReference.ts';
 import type { AssignedRuleInput, SourceFileInput } from './server/types.ts';
+import { isValidAiProviderId } from './shared/aiModels.ts';
+import { wrapUntrustedDataBlock } from './shared/untrustedPrompt.ts';
 
 const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
 const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
@@ -83,6 +98,7 @@ app.get('/api/health', (_req, res) => {
     aiProvider: ai.configured ? 'gemini' : 'none',
     aiModel: ai.model,
     aiCacheEntries: ai.entries,
+    configuredProviders: ai.configuredProviders,
     playwrightAvailable: pw.available,
     playwrightReason: pw.reason,
     axeCoreInstalled: true,
@@ -243,6 +259,47 @@ app.post('/api/zip/extract', (req, res) => {
   }
 });
 
+app.get('/api/github/repos', async (req, res) => {
+  try {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const accessToken = getSessionToken(sid) || undefined;
+    if (!accessToken) {
+      res.status(401).json({ error: 'Connect GitHub first to load your repositories.' });
+      return;
+    }
+    if (req.headers.origin && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const repos = await listUserGitHubRepos(accessToken);
+    res.json({ repos });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to load GitHub repositories.';
+    res.status(400).json({ error: message });
+  }
+});
+
+app.post('/api/github/info', async (req, res) => {
+  try {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const accessToken = getSessionToken(sid) || undefined;
+    if (accessToken && !isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const { repoUrl } = req.body as { repoUrl?: string };
+    if (!repoUrl || typeof repoUrl !== 'string') {
+      res.status(400).json({ error: 'Missing GitHub repository URL.' });
+      return;
+    }
+    const info = await fetchGitHubRepoFreshness(repoUrl, accessToken);
+    res.json(info);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to check GitHub repository dates.';
+    res.status(400).json({ error: message });
+  }
+});
+
 app.post('/api/github/fetch', async (req, res) => {
   try {
     const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
@@ -302,12 +359,65 @@ app.post('/api/audit/run', (req, res) => {
   }
 });
 
-app.post('/api/ai/analyze', async (req, res) => {
+app.post('/api/ai/models', async (req, res) => {
+  const rawHeaderKey = req.get('x-provider-api-key');
+  const userApiKey =
+    typeof rawHeaderKey === 'string' && rawHeaderKey.trim().length > 0
+      ? rawHeaderKey.trim()
+      : undefined;
   try {
-    const { operation, context, bypassCache } = req.body as {
+    const { provider } = req.body as { provider?: string };
+    if (!isValidAiProviderId(provider)) {
+      res.status(400).json({ ok: false, status: 'provider_error', models: [], message: 'Invalid AI provider.' });
+      return;
+    }
+    const result = await listProviderModels({ provider, userApiKey });
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (error) {
+    const message = sanitizeAiError(error, userApiKey);
+    res.status(500).json({ ok: false, status: 'provider_error', models: [], message });
+  }
+});
+
+app.post('/api/ai/test', async (req, res) => {
+  const rawHeaderKey = req.get('x-provider-api-key');
+  const userApiKey =
+    typeof rawHeaderKey === 'string' && rawHeaderKey.trim().length > 0
+      ? rawHeaderKey.trim()
+      : undefined;
+  try {
+    const { provider, customModelId } = req.body as {
+      provider?: string;
+      customModelId?: string;
+    };
+    if (!isValidAiProviderId(provider)) {
+      res.status(400).json({ ok: false, status: 'provider_error', message: 'Invalid AI provider.' });
+      return;
+    }
+    const result = await testAiProviderConnection({
+      provider,
+      userApiKey,
+      customModelId,
+    });
+    res.status(result.ok ? 200 : 400).json(result);
+  } catch (error) {
+    const message = sanitizeAiError(error, userApiKey);
+    res.status(500).json({ ok: false, status: 'provider_error', message });
+  }
+});
+
+app.post('/api/ai/analyze', async (req, res) => {
+  const rawHeaderKey = req.get('x-provider-api-key');
+  const userApiKey = typeof rawHeaderKey === 'string' && rawHeaderKey.trim().length > 0
+    ? rawHeaderKey.trim()
+    : undefined;
+  try {
+    const { operation, context, bypassCache, provider, customModelId } = req.body as {
       operation?: AiOperation;
       context?: string;
       bypassCache?: boolean;
+      provider?: string;
+      customModelId?: string;
     };
     const allowedOps: AiOperation[] = [
       'interpret-bible',
@@ -317,6 +427,10 @@ app.post('/api/ai/analyze', async (req, res) => {
     ];
     if (!operation || !allowedOps.includes(operation)) {
       res.status(400).json({ error: 'Invalid AI analysis operation.' });
+      return;
+    }
+    if (provider !== undefined && !isValidAiProviderId(provider)) {
+      res.status(400).json({ error: 'Invalid AI provider.' });
       return;
     }
     if (!context || typeof context !== 'string' || context.trim().length < 5) {
@@ -329,27 +443,35 @@ app.post('/api/ai/analyze', async (req, res) => {
         'You are a senior UI/UX design systems architect. Interpret the provided design guideline excerpt into concise, actionable design principles. For each principle, clearly classify it as REQUIRED, DEFAULT, or OPTIONAL—never mark every preference as mandatory. Preserve the original intent.',
       ),
       'evaluate-hierarchy': buildBibleSystemPrompt(
-        'You are an independent UI/UX design QA evaluator. Evaluate the provided component excerpt and finding context against both the project intended design direction and the official DesignUnicorn Design Bible. Clearly separate objective REQUIRED failures from DEFAULT recommendations and subjective UX Law observations. Never invent rendered screenshot observations.',
+        'You are an independent UI/UX design QA evaluator. Evaluate the provided component excerpt and finding context strictly against the rules written in the Design Knowledge Reference below. Do NOT invent rules, thresholds, or unrequested design/animation tweaks that are not written in the reference. If the code satisfies the written rules, say so plainly and do not force extra changes. Never invent rendered screenshot observations.',
       ),
       'propose-alternatives': buildBibleSystemPrompt(
-        'You are a principal product designer. Propose 2 to 3 distinct, concrete design alternatives grounded strictly in the provided application context and finding. For each alternative, output a short heading, implementation approach, Advantages, Disadvantages, and concrete CSS/JSX guidance. Never fabricate unrelated generic mockups or suggest generic AI clichés.',
+        'You are a principal product designer. Propose 1 to 3 concrete fix options strictly tied to the provided finding and written Design Bible rules (always respecting prefers-reduced-motion where motion applies). Do NOT add unrelated improvements or invented rules. Keep each option brief with exact CSS/JSX snippet and trade-offs. If no change is needed under the written rules, say so plainly.',
       ),
       'generate-instructions': buildBibleSystemPrompt(
-        'You are a staff frontend engineer writing precise, copy-ready improvement instructions for an external coding agent. For EVERY finding, explicitly state: File, Line, Reason, Recommended fix, and What must not break. Reference exact files, lines, expected outcomes, and minimal targeted changes based strictly on the provided findings. Do not overwrite unrelated code.',
+        'You are a staff frontend engineer writing precise, copy-ready improvement instructions for an external coding agent. Follow the written Design Bible rules strictly—never exaggerate severity or invent rules not in the Bible. For EVERY item, explicitly state: File, Line, Reason, Recommended fix, and What must not break. Reference exact files, lines, expected outcomes, and minimal targeted changes based strictly on the provided items.',
       ),
     };
 
+    const safeContext = wrapUntrustedDataBlock(
+      operation === 'interpret-bible' ? 'uploaded_guidelines' : 'uploaded_project_context',
+      context,
+    );
+
     const result = await runOnDemandAiAnalysis({
+      provider: isValidAiProviderId(provider) ? provider : 'gemini',
+      customModelId,
       operation,
       systemInstruction: systemMap[operation],
-      prompt: context,
+      prompt: safeContext,
+      userApiKey,
       bypassCache: Boolean(bypassCache),
     });
 
     res.json(result);
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'AI analysis failed.';
-    const status = message.includes('not configured') ? 503 : 500;
+    const message = sanitizeAiError(error, userApiKey);
+    const status = message.includes('not configured') || message.includes('API key required') ? 400 : 500;
     res.status(status).json({ error: message });
   }
 });

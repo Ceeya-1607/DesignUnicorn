@@ -188,6 +188,7 @@ export interface AiUsageLogRecord {
   outputTokens: number;
   totalTokens: number;
   estimatedCostUsd: number;
+  costEstimated?: boolean;
   contextFiles: string[];
   createdAt?: Timestamp;
 }
@@ -198,6 +199,12 @@ export interface ServerHealth {
   aiProvider: string;
   aiModel: string;
   aiCacheEntries: number;
+  configuredProviders?: {
+    gemini?: boolean;
+    openai?: boolean;
+    openrouter?: boolean;
+    anthropic?: boolean;
+  };
   playwrightAvailable: boolean;
   playwrightReason: string;
   axeCoreInstalled: boolean;
@@ -207,11 +214,7 @@ export interface ServerHealth {
 }
 
 export type AppView =
-  | 'dashboard'
   | 'projects'
   | 'project-detail'
-  | 'bibles'
-  | 'bible-detail'
-  | 'ai-usage'
-  | 'design-system'
-  | 'self-audit';
+  | 'standards'
+  | 'settings';
